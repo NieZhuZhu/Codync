@@ -2858,9 +2858,9 @@ type IslandTestStream = ReturnType<typeof storeWithStream>
 
 async function islandWithTurn(t: TestContext, { preview, working, call }: {
   preview?: Partial<Bot>; working?: Partial<Bot>; call?: HostTransport['call']
-} = {}) {
+} = {}, ...otherStores: InstanceType<typeof BotStore>[]) {
   const stream = storeWithStream(t, call)
-  const view = await islandWithStores(t, stream.store)
+  const view = await islandWithStores(t, stream.store, ...otherStores)
   const update = (rev: number, row: Partial<Bot>) => stream.send({ type: 'bot', bot: {
     id: 'a', rev, completionReplyId: null, lastMessage: 'Earlier own-chat reply', lastAt: 80, ...preview, ...row,
   } })
@@ -2893,6 +2893,51 @@ test('the Island reports an old own-chat preview blocked at a live away finish, 
   finish(103)
   publish()
   assert.equal(tracked.length, 1, 'republishing and later idle updates do not report again')
+})
+
+test('the Island reports a blocked stale away preview while keeping another bot’s real banner', async (t) => {
+  const { FINISHED_MS } = await import('@shared/island')
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const view = await islandWithTurn(t)
+  const { island, notice, publish, send, finish, tracked } = view
+  send({ type: 'bot', bot: { id: 'b', rev: 102, status: 'working', completionReplyId: null } })
+  publish()
+  completeForIsland(view, 'b', 'Fresh direct reply', 103)
+  publish()
+  const banner = notice()
+  assert.deepEqual(banner, { kind: 'finished', ref: 'stream/b', text: 'Fresh direct reply' })
+  assert.deepEqual(tracked, [])
+  t.mock.timers.tick(FINISHED_MS - 1)
+
+  finish(105)
+  publish()
+  assert.equal(island.summary.bots.find(({ ref }) => ref === 'stream/a')?.staleAwayPreview?.fromRev, 101)
+  assert.equal(notice(), banner)
+  assert.equal(island.mode, 'finished')
+  assert.deepEqual(tracked, [{ event: 'island_stale_away_reply_blocked' }])
+
+  publish()
+  finish(106)
+  publish()
+  t.mock.timers.tick(1)
+  assert.equal(notice(), null, 'the original banner expires on schedule and no stale banner is queued')
+  assert.equal(tracked.length, 1)
+})
+
+test('the Island ignores a stale away preview coalesced with another Host’s mirror reset', async (t) => {
+  const other = storeWithStream(t, undefined, 'other')
+  await other.connect(100, 0)
+  const { island, notice, publish, finish, tracked } = await islandWithTurn(t, {}, other.store)
+  publish()
+  const epoch = island.summary.mirrorEpochs?.other
+
+  await other.connect(101, 0, 'replacement')
+  finish()
+  publish()
+  assert.notEqual(island.summary.mirrorEpochs?.other, epoch)
+  assert.equal(island.summary.bots.find(({ ref }) => ref === 'stream/a')?.staleAwayPreview?.fromRev, 101)
+  assert.equal(notice(), null)
+  assert.deepEqual(tracked, [])
 })
 
 for (const control of ['catch-up', 'reconnect', 'missing Island baseline', 'missing turn start', 'expiry', 'hide and show',

@@ -270,12 +270,12 @@ export class IslandModel extends Observable {
       if (incoming.length && active?.roomRef) pending.unshift(active)
       this.pendingNotices = [...incoming, ...pending]
       if (incoming.length || !active) this.showNotice(this.pendingNotices.shift() ?? null)
-      if (before && !reset.size && !this.notice) this.reportStaleAwayPreview(before)
+      if (before && !reset.size) this.reportStaleAwayPreview(before)
     })
   }
 
   private reportStaleAwayPreview(before: ReadonlyMap<string, BotTurnState>) {
-    // The old Island showed the last status-only completion in this summary, using its roster detail.
+    // The old Island replaced even an open banner with the last status-only completion in the summary.
     const bot = this.summary.bots.findLast(({ ref, rosterChat, chat }) => {
       const previous = before.get(ref)
       const status = rosterChat ?? chat
