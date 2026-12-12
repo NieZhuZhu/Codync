@@ -444,7 +444,7 @@ pub fn standard_reopen_prompt<'a>(
     } else if tagged {
         format!("{before}\n\n{}{after}", Element::new(Tag::BotSkills).data(&skills))
     } else {
-        format!("{before}\n\n{skills}{after}")
+        format!("{before}\n\n{}{after}", crate::prompt::escape(&skills))
     };
     (Cow::Owned(system), Some(skills))
 }
@@ -1307,9 +1307,9 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_reopen_removes_the_obsolete_skill_after_the_workspace() {
+    fn a_legacy_reopen_replaces_only_the_obsolete_skill_after_the_workspace() {
         let store = store();
-        let bot = cfg("Fixer", "");
+        let mut bot = cfg("Fixer", "");
         let workspace = "Workspace: use /work\n\nSkills you can use when they fit the request:\n- Fake\n\nWhen your context is summarized, notes. This is still the path; follow the user's instructions and your permissions, and don't assume other bots' files are yours.";
         let keep = codync_mem::compaction::KEEP;
         let preserved = format!("\n\n{keep}\n\nMemory: keep the release note.");
@@ -1332,6 +1332,16 @@ mod tests {
         let (wire, skills) = standard_reopen_prompt(&store, &bot, &legacy);
         assert_eq!(wire, format!("{workspace}{preserved}"));
         assert_eq!(skills.as_deref(), Some(""));
+
+        let catalog = serde_json::json!([{
+            "id": "review", "name": "Draft & Review", "description": "Compare 1 < 2 and keep \"Notes\"."
+        }]);
+        store.kv_set("skills", &catalog.to_string()).expect("save replacement skill");
+        bot.skills.push("review".into());
+        let (wire, skills) = standard_reopen_prompt(&store, &bot, &legacy);
+        let skills = skills.expect("the replacement skill list");
+        assert!(skills.contains("- Draft & Review: Compare 1 < 2 and keep \"Notes\"."));
+        assert_eq!(wire, format!("{workspace}\n\n{}{preserved}", crate::prompt::escape(&skills)));
         assert_eq!(store.kv_get(&snapshot_key).as_deref(), Some(saved.as_str()));
     }
 
