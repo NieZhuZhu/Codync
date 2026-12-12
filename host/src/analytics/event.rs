@@ -173,6 +173,7 @@ pub enum Event {
     /// up again kept what it heard over its older instructions (`chat::memory::reopened`, fixed in 2.57.1).
     MemoryNotice,
     SessionReopenSkillsRepaired,
+    ClaudeTaskSkillResendNeeded,
     /// A bot's own folder became a git repository that keeps its versions (`agent::versions`).
     OwnFolderVersioned,
     /// Saving a version of a bot's own folder failed (`stage`).
@@ -643,6 +644,7 @@ impl Event {
             Self::AgentServerStarted => "agent_server_started",
             Self::MemoryNotice => "memory_notice",
             Self::SessionReopenSkillsRepaired => "session_reopen_skills_repaired",
+            Self::ClaudeTaskSkillResendNeeded => "claude_task_skill_resend_needed",
             Self::OwnFolderVersioned => "own_folder_versioned",
             Self::OwnFolderSaveFailed => "own_folder_save_failed",
             Self::ContextCompacted => "context_compacted",

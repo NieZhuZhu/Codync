@@ -60,9 +60,10 @@ its own context and compacts it itself.
   Claude taking a session up again after its agent stopped while idle gets the same frozen prompt back, so what it
   heard since stands. After an explicit memory migration, the first application of the re-rendered prompt can update
   the profile. If the skill list the session last heard is uncertain, the next message restates it,
-  including an empty list. A task handed out by a bot receives changed skills in a `<skills_update>` block. The host
-  records delivery before publishing the task result. After a stopped or failed prompt, the next ordinary prompt
-  confirms the current list, even after an agent handoff.
+  including an empty list. A task handed out by a bot receives changed skills in a `<skills_update>` block. After
+  a Claude compaction, the host restates the task's list even when the frozen opening and current list are both empty.
+  The host records delivery before publishing the task result. After a stopped or failed prompt, the next ordinary
+  prompt confirms the current list, even after an agent handoff.
 - **Paragraphs a frozen prompt predates.** A session whose instructions were rendered before a host update added a
   paragraph or changed it (`context::Missing`: that the user's settings come first; in the bot's own chat also the
   Messages paragraph, follow-ups, the box) is told each missing paragraph once, appended to its next message, and

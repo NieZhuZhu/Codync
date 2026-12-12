@@ -781,20 +781,25 @@ pub fn profile_update(
     Some((text, identity))
 }
 
+pub struct TaskSkillsUpdate {
+    pub text: String,
+    pub identity: Identity,
+    pub resend_only: bool,
+}
+
 /// Replaces the skill list a handed-out task last heard.
 pub fn task_skills_update(
     store: &Store,
     snapshot: &Snapshot,
     cfg: &BotConfig,
     resend: bool,
-) -> Option<(String, Identity)> {
+) -> Option<TaskSkillsUpdate> {
     let skills_brief = current_skills(store, cfg);
-    if !resend
-        && snapshot.pending_announcement.is_none()
+    let resend_only = snapshot.pending_announcement.is_none()
         && !snapshot.skills_uncertain
         && snapshot.pending_reopen_skills.is_none()
-        && skills_brief == snapshot.announced.skills_brief
-    {
+        && skills_brief == snapshot.announced.skills_brief;
+    if resend_only && !resend {
         return None;
     }
     let identity = Identity { skills_brief, ..snapshot.announced.clone() };
@@ -802,7 +807,7 @@ pub fn task_skills_update(
         .ours("Use this list in place of all earlier skill lists for this task.")
         .data(identity.skills_or_none())
         .to_string();
-    Some((text, identity))
+    Some(TaskSkillsUpdate { text, identity, resend_only })
 }
 
 #[derive(Clone, Copy)]
@@ -1393,7 +1398,7 @@ mod tests {
         let skills = serde_json::json!([{"id": "release", "name": "Release", "description": description}]);
         store.kv_set("skills", &skills.to_string()).expect("save skills");
         bot.skills.push("release".into());
-        let (text, _) = task_skills_update(&store, &first, &bot, false).expect("new skill");
+        let text = task_skills_update(&store, &first, &bot, false).expect("new skill").text;
         assert!(text.starts_with(&tag.open()) && text.ends_with(&tag.close()), "{text}");
         assert!(text.contains("- Release: Ship a release") && text.matches(&tag.close()).count() == 1, "{text}");
         assert!(!text.contains(&Tag::CodyncNote.open()), "{text}");

@@ -494,6 +494,54 @@ async fn a_first_message_task_repeats_a_confirmed_revocation_after_compaction() 
 }
 
 #[tokio::test]
+async fn a_compacted_claude_task_retries_its_confirmed_empty_skill_list() {
+    let host = Host::start().await;
+    let bot = host.fixture_bot("Mika", "work_agent.py", "claude report-compaction track-skills").await;
+    host.reply(&bot, "ADD Ship it|Finish the release").await;
+    let done = task(&host, &bot, TITLE, "done").await;
+    let [first] = task_prompts(&host, &bot, TITLE).try_into().unwrap();
+    let session = &first["session"];
+
+    enable_skill(&host, &bot).await;
+    tell(&host, &bot, &done, "learn B").await;
+    let mut done = result(&host, &bot, TITLE, "Thread learn B:").await;
+    assert!(text(&prompt(&host, &bot, "learn B").await).contains(SKILL));
+    disable_skills(&host, &bot).await;
+
+    let mut updates = Vec::new();
+    for message in [
+        "revoke B",
+        "summarize after revocation COMPACT_AGAIN",
+        "continue after the summary RETURN_REFUSAL",
+        "retry after the refusal",
+        "continue again",
+    ] {
+        assert_eq!(tell(&host, &bot, &done, message).await["reopened"], true);
+        done = if message.ends_with("RETURN_REFUSAL") {
+            task(&host, &bot, TITLE, "failed").await
+        } else {
+            result(&host, &bot, TITLE, &format!("Thread {message}:")).await
+        };
+        let received = prompt(&host, &bot, message).await;
+        assert_eq!(&received["session"], session);
+        assert!(!text(&received).contains("<bot_profile>"), "don't repeat the system prompt");
+        updates.push(text(&received).matches("\nSkills: none.\n</skills_update>").count());
+    }
+    let dropped = host
+        .log(&bot, "compacted_skills.jsonl")
+        .into_iter()
+        .find(|event| &event["session"] == session)
+        .expect("compaction dropped the task's skill update");
+    assert!(dropped["dropped"].as_str().unwrap().ends_with("\nSkills: none."), "{dropped}");
+    let sessions: Vec<_> =
+        host.log(&bot, "claude_sessions.jsonl").into_iter().filter(|event| &event["session"] == session).collect();
+    let system = &sessions[0]["system"];
+    assert!(!system.as_str().unwrap().contains("<bot_skills>"));
+    assert!(sessions.iter().all(|event| &event["system"] == system), "don't rewrite the opening");
+    assert_eq!(updates, [1, 0, 1, 1, 0], "resend after compaction and retry only until acknowledged");
+}
+
+#[tokio::test]
 async fn a_compacted_task_gets_a_skill_reenabled_after_its_opening_was_rendered() {
     let host = Host::start().await;
     let bot = host.fixture_bot("Mika", "work_agent.py", "report-compaction track-skills").await;

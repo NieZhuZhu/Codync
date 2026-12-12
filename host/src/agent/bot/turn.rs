@@ -83,7 +83,8 @@ impl Actor {
             self.first_prompt = Some(snapshot.clone());
         }
         let resend_system_update = instructions == Instructions::SystemPrompt && snapshot.needs_resend();
-        let mut resend_skills = resend_system_update;
+        let resend_claude_task_skills = instructions == Instructions::ClaudeMeta && !as_bot && snapshot.needs_resend();
+        let mut resend_skills = resend_system_update || resend_claude_task_skills;
         if instructions == Instructions::FirstMessage && (snapshot.unprompted || resend) {
             let previously_announced = snapshot.announced.clone();
             let intro = if as_bot {
@@ -111,8 +112,16 @@ impl Actor {
         let update = if as_bot {
             context::profile_update(&self.hub.store, &snapshot, &self.cfg, resend_system_update)
         } else {
-            context::task_skills_update(&self.hub.store, &snapshot, &self.cfg, resend_skills)
-                .map(|(text, identity)| (Some(text), identity))
+            context::task_skills_update(&self.hub.store, &snapshot, &self.cfg, resend_skills).map(|update| {
+                if resend_claude_task_skills && update.resend_only && update.identity.skills_brief.is_empty() {
+                    analytics::capture(
+                        &self.hub,
+                        analytics::Event::ClaudeTaskSkillResendNeeded,
+                        serde_json::Map::new(),
+                    );
+                }
+                (Some(update.text), update.identity)
+            })
         };
         if let Some((update, identity)) = update {
             if let Some(update) = update {
