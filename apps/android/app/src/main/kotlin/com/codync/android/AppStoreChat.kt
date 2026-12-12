@@ -65,31 +65,56 @@ internal fun AppStore.takeDetailsRequest(botId: String): DetailsRequest? {
 /** Opens [botId]'s chat at the card its [task] waits on (iOS `requestCard`); the chat takes the request (`takeCardRequest`). */
 internal fun AppStore.openCard(botId: String, task: WorkTask) {
     openBot(botId)
-    mutableState.update { it.copy(cardRequest = botId to task) }
+    mutableState.update { it.copy(cardRequest = CardRequest(botId, task)) }
 }
 
 /** Once, counting whether the chat [found] the card. */
-internal fun AppStore.takeCardRequest(botId: String, found: Boolean): Boolean {
-    if (state.value.cardRequest?.first != botId) return false
+internal fun AppStore.takeCardRequest(request: CardRequest, found: Boolean): Boolean {
+    val current = state.value
+    if (current.cardRequest !== request || found && current.requestedCard(request) == null) return false
     mutableState.update { it.copy(cardRequest = null) }
     Analytics.capture(AnalyticsEvent.NeedsYouOpened(if (found) NeedsYouTarget.Card else NeedsYouTarget.NoCard))
     return true
 }
 
-/**
- * Pages [botId]'s open chat back for the card its [task] waits on while the rows loaded don't hold it (iOS
- * `card(for:in:)`); the chat takes the request once it holds the card. One it can't find drops the request, and the
- * chat stays where it was.
- */
-internal fun AppStore.pageToCard(botId: String, task: WorkTask) = action(historyKey(botId)) {
-    val found = { pendingCard(state.value.entries.filter { it.botId == botId }, task) != null }
-    try {
-        // None named (nothing waits in the chat, or an older host): no earlier page holds it.
-        pageUntil(found, more = { task.card != null && state.value.selectedBot == botId && botId !in state.value.historyEnd }) { pageHistory(botId) }
-    } finally {
-        if (!found() && state.value.cardRequest == (botId to task)) takeCardRequest(botId, found = false)
+private val AppState.hasCurrentHistory: Boolean get() = historySnapshotEpoch == threadHistoryEpoch
+
+private fun AppState.isLookingFor(request: CardRequest) = cardRequest === request && selectedBot == request.botId
+
+internal fun AppState.requestedCard(request: CardRequest): Entry? =
+    if (hasCurrentHistory && isLookingFor(request)) pendingCard(entries.filter { it.botId == request.botId }, request.task) else null
+
+/** The chat consumes the jump when its card is in the current snapshot. A miss or failure leaves the chat in place. */
+internal fun AppStore.pageToCard(request: CardRequest) {
+    if (!state.value.isLookingFor(request)) return
+    action(historyKey(request.botId)) {
+        try { findRequestedCard(request) }
+        finally { if (state.value.requestedCard(request) == null) takeCardRequest(request, found = false) }
     }
 }
+
+private suspend fun AppStore.findRequestedCard(request: CardRequest) {
+    val botId = request.botId
+    while (state.value.isLookingFor(request)) {
+        val current = awaitHistory { it.hasCurrentHistory || !it.isLookingFor(request) }
+        if (!current.isLookingFor(request)) return
+        val epoch = current.threadHistoryEpoch
+        try {
+            pageUntil(found = { state.value.requestedCard(request) != null }, more = {
+                val live = state.value
+                request.task.card != null && live.isLookingFor(request) && botId !in live.historyEnd
+            }) { pageHistory(botId, epoch) }
+            checkHistoryEpoch(epoch)
+            return
+        } catch (_: HistoryReset) {
+            currentCoroutineContext().ensureActive()
+            if (state.value.isLookingFor(request)) Analytics.capture(AnalyticsEvent.NeedsYouHistoryReset)
+        }
+    }
+}
+
+private suspend fun AppStore.awaitHistory(ready: (AppState) -> Boolean): AppState =
+    withTimeoutOrNull(20_000) { state.first(ready) } ?: throw waitedTooLong(channel?.state?.value)
 
 /**
  * Keeps [botId]'s chat in memory while one of its threads is open outside it, for what the thread put there, and pages
@@ -219,38 +244,47 @@ fun AppStore.loadHistory(failed: () -> Unit = {}) {
     if (!started) failed()
 }
 
-private suspend fun AppStore.pageHistory(id: String) {
-    val epoch = state.value.threadHistoryEpoch
+private class HistoryReset : CancellationException("Conversation history was reset")
+
+private fun AppStore.checkHistoryEpoch(epoch: Int) {
+    if (state.value.threadHistoryEpoch != epoch) throw HistoryReset()
+}
+
+private suspend fun AppStore.pageHistory(id: String, epoch: Int = state.value.threadHistoryEpoch) {
+    awaitHistory { it.hasCurrentHistory || it.threadHistoryEpoch != epoch }
+    checkHistoryEpoch(epoch)
     // beforeSeq is the open window's oldest row, not the preview from before this chat was resident. When that
     // read already reached further back, stop; the screen asks again only while its earlier row is still showing.
     val last = published
     if (last == null || id !in last.full || last.limit(id) != residency().limit(id)) {
         val loadedFrom = floors[id]
         refresh()
+        checkHistoryEpoch(epoch)
         if (floors[id] != loadedFrom) return
     }
     // The oldest row SQLite handed the window, counting rows a queued removal hides from the screen.
     val before = floors[id] ?: Long.MAX_VALUE
     // Older rows the phone already stored come from SQLite before the computer is asked for a page of them.
-    if (!withContext(Dispatchers.IO) { requireNotNull(database).hasOlder(id, before) } && !fetchHistoryPage(id, before, epoch)) return
+    val held = withContext(Dispatchers.IO) { requireNotNull(database).hasOlder(id, before) }
+    if (!held && !fetchHistoryPage(id, before, epoch)) return
     // The older rows are on the phone now. The window grows over them whatever they hold, so a page of only tool or
     // thought rows moves the chat too.
     // ponytail: a thread's chat held outside it ([holdChat]) keeps its widened window until the store resets; drop it as the thread closes if memory shows.
     historyChanges.withLock {
-        if (state.value.threadHistoryEpoch != epoch) throw CancellationException("Conversation history was reset")
+        checkHistoryEpoch(epoch)
         windows[id] = residency().widened(id)
     }
     refresh()
+    checkHistoryEpoch(epoch)
     // The window grew and the same rows came back: this chat's memory budget is spent.
-    if (floors[id] == before) mutableState.update {
-        if (it.threadHistoryEpoch == epoch) it.copy(historyEnd = it.historyEnd + (id to HistoryEnd.MemoryFull)) else it
-    }
+    if (floors[id] == before) mutableState.update { it.copy(historyEnd = it.historyEnd + (id to HistoryEnd.MemoryFull)) }
 }
 
 /** Stores the computer's page of [id]'s rows older than [before]. Whether it held any. */
 private suspend fun AppStore.fetchHistoryPage(id: String, before: Long, epoch: Int): Boolean {
     val mirror = requireNotNull(database)
     val heldComplete = withContext(Dispatchers.IO) { mirror.historyComplete(id) }
+    checkHistoryEpoch(epoch)
     val entries = if (heldComplete) emptyList() else {
         val response = historyQuery(buildJsonObject { put("botId", id); put("beforeSeq", before); put("limit", 100) })
         response.jsonObject.getValue("entries").jsonArray.map { Entry.decode(it.jsonObject) }
@@ -258,7 +292,7 @@ private suspend fun AppStore.fetchHistoryPage(id: String, before: Long, epoch: I
     return historyChanges.withLock {
         if (state.value.threadHistoryEpoch != epoch) {
             if (!heldComplete) Analytics.capture(AnalyticsEvent.ChatHistoryPageDiscardedAfterReset)
-            throw CancellationException("Conversation history was reset")
+            throw HistoryReset()
         }
         val complete = entries.size < 100
         if (!heldComplete) withContext(Dispatchers.IO) {

@@ -90,6 +90,9 @@ data class AccountContext(
     internal fun cloudOf(computerId: String?): CloudPlacement? = cloudComputers.firstOrNull { it.computerId == computerId }?.cloud
 }
 
+/** A single jump, distinct even if the user taps the same card again. */
+class CardRequest internal constructor(val botId: String, val task: WorkTask)
+
 /** One computer as the UI renders it (iOS `BotStore`); its `AppStore` owns the only writer. */
 data class AppState(
     val computer: Computer,
@@ -119,7 +122,7 @@ data class AppState(
     /** A bot whose details open over its chat once it shows, and on which page: a heading or a row of the view of all bots' work. */
     val detailsRequest: Pair<String, DetailsTab>? = null,
     /** A bot and the task of its whose card its chat brings into view once it holds it (a needs-you row of the view of all bots' work). */
-    val cardRequest: Pair<String, WorkTask>? = null,
+    val cardRequest: CardRequest? = null,
     /** Workflows open between the roster and a chat: the list, or one workflow and an optional run. */
     val workflow: WorkflowRoute? = null,
     val workflows: List<WorkflowSummary> = emptyList(),
@@ -135,6 +138,8 @@ data class AppState(
     val busy: Set<String> = emptySet(),
     /** Chats that page back no further, and why: their earlier row is dropped. */
     val historyEnd: Map<String, HistoryEnd> = emptyMap(),
+    /** The history epoch of the last published mirror snapshot. */
+    val historySnapshotEpoch: Int = 0,
     val routines: Map<String, RoutineListing> = emptyMap(),
     /** The computer's artifacts this phone has seen, with the HTML of the ones shown. */
     val artifacts: ArtifactCache = ArtifactCache(),

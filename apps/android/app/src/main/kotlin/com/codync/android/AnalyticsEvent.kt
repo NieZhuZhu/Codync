@@ -308,6 +308,7 @@ internal sealed class AnalyticsEvent(val name: String) {
     data class NeedsYouOpened(val target: NeedsYouTarget) : AnalyticsEvent("needs_you_opened") {
         override val properties get() = mapOf("target" to target.json)
     }
+    data object NeedsYouHistoryReset : AnalyticsEvent("needs_you_history_reset")
     /** A row of a bot's threads outside its seats was opened (iOS `outsideThreadOpened`): a thread that takes no seat, or a
      *  group chat. */
     data class OutsideThreadOpened(val kind: OutsideThreadKind) : AnalyticsEvent("outside_thread_opened") {
