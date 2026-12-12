@@ -255,6 +255,8 @@ pub enum Reported {
     WhatsNewShown,
     IslandCompositionReset,
     IslandStaleAwayReplyBlocked,
+    IslandQueuedReplyExpired,
+    StaleBotRemovedAfterDeletion,
     /// A message's right-click or hover Copy on the desktop copied the text selected in it or the whole message
     /// (`selection` is new in 2.57.3: before #758's fix, Copy ignored the selection).
     MessageCopied {
@@ -976,6 +978,21 @@ mod tests {
             track(hub, &body).unwrap();
         });
         assert_eq!(events, Vec::<Value>::new());
+    }
+
+    #[test]
+    fn desktop_restore_and_island_counters_reach_track_without_content() {
+        let names = ["stale_bot_removed_after_deletion", "island_queued_reply_expired"];
+        let events = crate::analytics::tests::queued(|hub| {
+            for name in names {
+                track(hub, &json!({"event": name, "app": "desktop", "text": "example"})).unwrap();
+            }
+        });
+        assert_eq!(events.iter().map(|event| event["event"].as_str().unwrap()).collect::<Vec<_>>(), names);
+        for event in events {
+            assert_eq!(event["properties"]["app"], "desktop");
+            assert!(event["properties"].get("text").is_none());
+        }
     }
 
     #[test]
