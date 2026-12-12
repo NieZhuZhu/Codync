@@ -151,6 +151,7 @@ export class BotMirror extends Observable {
 
   protected waiting = 0
   protected rev = 0
+  protected readonly pendingBotDeletions = new Map<string, number>()
   /** While everything is fetched again (`refetchAll`): the entries the computer has sent since it began. */
   protected refetched: Set<string> | null = null
   protected hostId: string | null = null
@@ -618,6 +619,7 @@ export class BotMirror extends Observable {
       if (!raw) return
       const cache = JSON.parse(raw) as {
         stamp?: string; hostId?: string; draftFileGeneration?: string; rev: number; bots: Bot[]; entries: Entry[]; botThreadStatus?: boolean; olderThreads?: OlderThread[]
+        pendingBotDeletions?: [string, number][]
       }
       this.cacheStamp = cache.stamp ?? ''
       this.hostId = cache.hostId ?? null
@@ -625,6 +627,13 @@ export class BotMirror extends Observable {
       this.rev = cache.rev
       // A copy cached by an older app lacks the fields added since.
       this.bots = new Map(cache.bots.map((b) => [b.id, normalizeBot(b)]))
+      if (this.hostId && Array.isArray(cache.pendingBotDeletions)) {
+        for (const row of cache.pendingBotDeletions) {
+          if (!Array.isArray(row)) continue
+          const [id, rev] = row
+          if (this.bots.has(id) && Number.isSafeInteger(rev) && rev >= 0) this.pendingBotDeletions.set(id, rev)
+        }
+      }
       const grouped = new Map<string, Entry[]>()
       for (const e of cache.entries) grouped.set(e.botId, [...(grouped.get(e.botId) ?? []), e])
       this.entries = grouped
@@ -656,6 +665,7 @@ export class BotMirror extends Observable {
     const stamp = this.refetched ? '' : this.cacheStamp ?? ''
     const cache = {
       stamp, hostId: this.hostId, draftFileGeneration: this.draftFileGeneration, rev: this.rev, bots, entries: kept,
+      pendingBotDeletions: [...this.pendingBotDeletions],
       // The Threads list as it last read, so the next launch opens it in this order before the hello comes.
       botThreadStatus: this.knownBotThreadStatus, olderThreads: this.olderThreads.shown,
     }

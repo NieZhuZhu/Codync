@@ -60,11 +60,6 @@ interface ReplayedSend {
   findLocal: (entry: Entry) => Entry | undefined
 }
 
-interface PendingBotDeletion {
-  rev: number
-  checkedOn?: Readonly<EventStream>
-}
-
 interface PendingCompletion {
   id: string
   expiresAt: number
@@ -106,7 +101,7 @@ export class BotSync extends BotMirror {
   private catchUpLeft: number | null = null
   private readonly replaySendReceipts = new Map<string, ReplayedSend>()
   protected readonly deletedBotRevisions = new Map<string, number>()
-  private readonly pendingBotDeletions = new Map<string, PendingBotDeletion>()
+  private readonly checkedBotDeletions = new Map<string, number>()
   private readonly completionsBeforeLive = new Set<string>()
   private readonly streamedCompletions = new Map<string, { rev: number; replyId?: string }>()
   private readonly liveLegacyBots = new Set<string>()
@@ -494,7 +489,8 @@ export class BotSync extends BotMirror {
               if (!alive() || ended) return
               if (event.type === 'hello') {
                 this.eventStream = { client, hostId: event.hostId, rev: event.rev, hasCatchUpCount: event.catchUp !== null, caughtUp: false }
-                for (const [id, pending] of this.pendingBotDeletions) void this.checkBotDeletion(id, pending)
+                this.checkedBotDeletions.clear()
+                if (event.catchUp === null) this.checkPendingBotDeletions()
               }
               this.finishRefresh?.()
               if (finishedCatchUp) this.finishRefetch()
@@ -503,6 +499,7 @@ export class BotSync extends BotMirror {
                 const caughtUp = stream.hasCatchUpCount ? finishedCatchUp : this.requestedSince === stream.rev || this.rev > stream.rev
                 if (caughtUp) {
                   stream.caughtUp = true
+                  this.checkPendingBotDeletions()
                   this.finishReplaySends()
                   this.retryMissingCompletions(stream.client)
                   this.afterEventCatchUp()
@@ -655,7 +652,7 @@ export class BotSync extends BotMirror {
         this.bump(bot.rev)
         if (deletionRev !== undefined && bot.rev <= deletionRev) break
         const pending = this.pendingBotDeletions.get(bot.id)
-        if (pending && bot.rev > pending.rev) this.pendingBotDeletions.delete(bot.id)
+        if (pending !== undefined && bot.rev > pending) this.pendingBotDeletions.delete(bot.id)
         const live = catchUpLeft === null ? bot.rev > this.replayRev : !replaying
         this.noteStreamedIslandBot(bot, live)
         this.noteCompletion(bot, live, previous?.hidden === true)
@@ -678,16 +675,14 @@ export class BotSync extends BotMirror {
         if ((turn && rev <= turn.rev) || (deleted !== undefined && rev <= deleted)) break
         if (previous && rev < previous.rev) {
           // Unrelated writes can mask a restore that discarded the newer settings reply.
-          const pending = this.pendingBotDeletions.get(id)
-          if (!pending || rev > pending.rev) {
-            const check = { rev }
-            this.pendingBotDeletions.set(id, check)
-            void this.checkBotDeletion(id, check)
+          if (rev > Math.max(this.pendingBotDeletions.get(id) ?? -1, this.checkedBotDeletions.get(id) ?? -1)) {
+            this.pendingBotDeletions.set(id, rev)
+            void this.checkBotDeletion(id, rev)
           }
           break
         }
         if ((catchUpLeft === 0 || recoveringReplay) && rev === previous?.rev) break
-        this.applyBotDeletion(id, rev, recoveringReplay)
+        this.applyBotDeletion(id, rev, recoveringReplay ? 'replay' : 'event')
         break
       }
       case 'entry': {
@@ -805,21 +800,26 @@ export class BotSync extends BotMirror {
     this.upsert(entry, local)
   }
 
-  private async checkBotDeletion(id: string, pending: PendingBotDeletion) {
+  private checkPendingBotDeletions() {
+    for (const [id, rev] of this.pendingBotDeletions) void this.checkBotDeletion(id, rev)
+  }
+
+  private async checkBotDeletion(id: string, rev: number) {
     const stream = this.eventStream
-    if (!stream || pending.checkedOn === stream) return
-    pending.checkedOn = stream
+    // Let counted catch-up supersede a cached deletion before looking it up.
+    if (!stream || (stream.hasCatchUpCount && !stream.caughtUp) || rev <= (this.checkedBotDeletions.get(id) ?? -1)) return
+    this.checkedBotDeletions.set(id, rev)
     const heldRev = this.bots.get(id)?.rev
-    const current = () => this.eventStream === stream && this.pendingBotDeletions.get(id) === pending
+    const current = () => this.eventStream === stream && this.pendingBotDeletions.get(id) === rev
     try {
       const bot = await this.readBotSnapshot(stream.client, stream.hostId, id)
       if (!current() || bot === undefined) return
       this.pendingBotDeletions.delete(id)
+      this.scheduleSave()
       if (bot !== null || this.bots.get(id)?.rev !== heldRev) return
-      this.applyBotDeletion(id, pending.rev, this.restoring)
+      this.applyBotDeletion(id, rev, this.restoring ? 'replay' : 'confirmed')
       analytics.track({ event: 'stale_bot_removed_after_deletion' })
       this.changed()
-      this.scheduleSave()
     } catch (error) {
       if (current()) console.warn('Could not confirm the bot deletion', error)
     }
@@ -862,13 +862,13 @@ export class BotSync extends BotMirror {
     }
   }
 
-  private applyBotDeletion(id: string, rev: number, recovering: boolean) {
+  private applyBotDeletion(id: string, rev: number, mode: 'event' | 'replay' | 'confirmed') {
     this.pendingBotDeletions.delete(id)
     this.deletedBotRevisions.set(id, rev)
     this.bots.delete(id)
     this.streamedCompletions.delete(id)
     this.floors.delete(id)
-    if (recovering) {
+    if (mode !== 'event') {
       this.discardCompletion(id)
       this.discardRoomFailures(id)
       this.streamedIslandBots.delete(id)
@@ -876,6 +876,7 @@ export class BotSync extends BotMirror {
       const local = this.entries.get(id)?.filter((e) => e.id.startsWith('local-'))
       if (local?.length) this.entries.set(id, local)
       else this.entries.delete(id)
+      if (mode === 'confirmed' && this.selection === id) this.selection = null
     } else {
       this.clearDeletedBot(id)
     }

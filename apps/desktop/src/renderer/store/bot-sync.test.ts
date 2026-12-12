@@ -743,6 +743,78 @@ for (const result of ['absent', 'present', 'different host', 'newer update', 're
   })
 }
 
+for (const result of ['absent', 'present', 'newer replay', 'replacement host'] as const) {
+  test(`a cached pending deletion after desktop restart: ${result}`, { timeout: 5000 }, async (t) => {
+    const computerId = `pending-deletion-${result}`
+    const cacheKey = `codync-mirror-local-${computerId}`
+    const draftKey = `codync-drafts-v1-${JSON.stringify(['local', computerId])}`
+    t.after(() => { storage.delete(cacheKey); storage.delete(draftKey) })
+    const reads: DeferredCall<unknown>[] = []
+    const call: HostTransport['call'] = async (method, body) => {
+      if (method === 'updateBot') return { bot: { id: 'a', name: 'Cached save', rev: 130 } }
+      if (method === 'getBot') return new Promise((reply, reject) => { reads.push({ body: body as Record<string, unknown>, reply, reject }) })
+      return hostHello
+    }
+    const first = storeWithStream(t, call, computerId)
+    await first.connect(100, 2)
+    first.update('a', 99, 'idle', null)
+    first.send({ type: 'entry', entry: restoredEntry('history', 100, 'Earlier message') })
+    const unsent = restoredEntry('local-unsent', 0, 'Retry me', 'unsent')
+    first.store.entries.get('a')!.push({ ...unsent, data: { ...unsent.data, status: 'failed' } })
+    await first.store.save({ ...draftOf(first.store.bots.get('a')!), name: 'Cached save' })
+    first.store.composerDrafts.set('a', 'Unsent draft')
+    first.store.composerDrafts.set('kept', 'Another draft')
+
+    const deletion = { type: 'bot', bot: { id: 'a', rev: 125, deleted: true } }
+    await first.connect(140, 1)
+    first.update('kept', 120, 'idle', null)
+    first.send(deletion)
+    first.send(deletion)
+    first.update('kept', 140, 'idle', null)
+    assert.equal(reads.length, 1, 'the duplicate deletion shares the outstanding check')
+    first.store.saveCache()
+    first.store.retire()
+
+    const reopened = storeWithStream(t, call, computerId)
+    assert.equal(reopened.store.bots.get('a')?.name, 'Cached save')
+    assert.equal(reopened.store.composerDrafts.get('a'), 'Unsent draft')
+    reopened.store.draftFiles.set('a', [reportFile])
+    await reopened.connect(145, 1, result === 'replacement host' ? 'replacement' : 'host')
+    assert.deepEqual(reopened.requests, [140], 'the cursor already passed the deletion')
+    if (result === 'newer replay' || result === 'replacement host') {
+      reopened.send({ type: 'bot', bot: { id: 'a', name: 'Current row', rev: 143 } })
+      reads[0]!.reply({ hostId: 'host', bot: null })
+      await nextTurn()
+      assert.equal(reads.length, 1, 'no confirmation is needed for the current row')
+      assert.equal(reopened.store.bots.get('a')?.name, 'Current row')
+      assert.equal(reopened.store.composerDrafts.get('a'), result === 'replacement host' ? '' : 'Unsent draft')
+      assert.deepEqual(reopened.store.draftFiles.get('a'), result === 'replacement host' ? [] : [reportFile])
+    } else {
+      reopened.send({ type: 'icons' })
+      reads[0]!.reply({ hostId: 'host', bot: null })
+      await nextTurn()
+      assert.equal(reopened.store.bots.get('a')?.name, 'Cached save', 'the retired store cannot resolve the new check')
+      reads[1]?.reply({ hostId: 'host', bot: result === 'absent' ? null : { id: 'a', rev: 145 } })
+      await nextTurn()
+      assert.equal(reopened.store.bots.has('a'), result === 'present', 'the roster agrees with the authoritative answer')
+      assert.deepEqual(reads.map(({ body }) => body), [{ botId: 'a' }, { botId: 'a' }], 'reopening retries the lost confirmation')
+      reopened.send(deletion)
+      assert.equal(reads.length, 2, 'a resolved deletion is not checked again on the same stream')
+      assert.deepEqual(reopened.store.allEntries('a').map(({ id }) => id), result === 'present' ? ['history', 'local-unsent'] : ['local-unsent'])
+      assert.equal(reopened.store.bots.get('kept')?.rev, 140)
+      assert.equal(reopened.store.composerDrafts.get('a'), 'Unsent draft')
+      assert.equal(reopened.store.composerDrafts.get('kept'), 'Another draft')
+      assert.deepEqual(reopened.store.draftFiles.get('a'), [reportFile])
+      reopened.store.saveCache()
+      reopened.store.retire()
+      const settled = storeWithStream(t, call, computerId)
+      await settled.connect(145, 0)
+      assert.equal(reads.length, 2, 'the settled cache no longer needs a confirmation')
+      assert.equal(settled.store.bots.has('a'), result === 'present')
+    }
+  })
+}
+
 test('a queued working snapshot still allows the preceding live reply to notify once', async (t) => {
   const { store, connect, update } = storeWithStream(t)
   await connect(100, 1)
