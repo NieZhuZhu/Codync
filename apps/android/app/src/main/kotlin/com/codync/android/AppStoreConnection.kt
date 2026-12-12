@@ -151,18 +151,21 @@ private suspend fun AppStore.adoptHello(active: EncryptedChannel, hello: JsonObj
     val mirror = requireNotNull(database)
     val hostVersion = hello.text("version")
     val versions = BuildConfig.VERSION_NAME + "/" + hostVersion.orEmpty()
-    val (dropped, otherHost) = withContext(Dispatchers.IO) {
-        val changed = mirror.setStamp(requireNotNull(hello.text("hostId")), conversationStamp(hello), hostVersion)
+    commitMirrorUpdate {
+        val (dropped, otherHost) = withContext(Dispatchers.IO) {
+            val changed = mirror.setStamp(requireNotNull(hello.text("hostId")), conversationStamp(hello), hostVersion)
+            changed to mirror.tookReset()
+        }
+        if (dropped) {
+            resetArtifacts()
+            mutableState.update { it.resetConversationHistory() }
+        }
+        if (otherHost) mutableState.update { it.forgettingOlderThreads() }
+    }
+    withContext(Dispatchers.IO) {
         mirror.applyIconReply(MirrorEvent.Icons(hello["icons"]?.let(::decodeCustomIcons).orEmpty(),
             hello["iconsRevision"]?.jsonPrimitive?.longOrNull ?: 0), iconEpoch)
-        changed to mirror.tookReset()
     }
-    // Dropped chats page their earlier messages again.
-    if (dropped) {
-        resetArtifacts()
-        mutableState.update { it.resetConversationHistory() }
-    }
-    if (otherHost) mutableState.update { it.forgettingOlderThreads() }
     noteHello(hello)
     // The event catch-up is ordered by revision; bot revisions can follow hundreds of historical entries. Load the
     // current roster without moving the event cursor before consuming that stream. After an app or host update
@@ -177,11 +180,7 @@ private suspend fun AppStore.adoptHello(active: EncryptedChannel, hello: JsonObj
 
 private suspend fun AppStore.consumeEvents(active: EncryptedChannel, cursor: Long) =
     collectMirrorEvents(active.events(cursor), ::decode) { batch ->
-        val (rewound, startedOver) = withContext(Dispatchers.IO) { requireNotNull(database).run { apply(batch) to tookReset() } }
-        if (startedOver) mutableState.update { it.forgettingOlderThreads() }
-        val hello = batch.filterIsInstance<MirrorEvent.Hello>().lastOrNull()
-        if (rewound || hello != null && state.value.artifacts.details.values.any { it.rev > hello.rev }) resetArtifacts()
-        if (rewound || hello != null) mutableState.update { it.resetConversationHistory(if (rewound) null else hello?.rev) }
+        val rewound = applyMirrorBatch(batch)
         forgetSeenThreads(batch)
         // A reset emptied the roster. Check whether the open chat still exists before publishing it.
         if (rewound && state.value.selectedBot != null) loadRoster() else refresh()
@@ -201,6 +200,21 @@ private suspend fun AppStore.consumeEvents(active: EncryptedChannel, cursor: Lon
         readChats(batch, NotificationDisplay.alertKinds(application, local.referenceId, id)).forEach { NotificationDisplay.cancelAlert(application, local.referenceId, id, it) }
         rewound
     }
+
+internal suspend fun AppStore.applyMirrorBatch(batch: List<MirrorEvent>): Boolean = commitMirrorUpdate {
+    val (rewound, startedOver) = withContext(Dispatchers.IO) { requireNotNull(database).run { apply(batch) to tookReset() } }
+    if (startedOver) mutableState.update { it.forgettingOlderThreads() }
+    val hello = batch.filterIsInstance<MirrorEvent.Hello>().lastOrNull()
+    if (rewound || hello != null && state.value.artifacts.details.values.any { it.rev > hello.rev }) resetArtifacts()
+    if (rewound || hello != null) mutableState.update { it.resetConversationHistory(if (rewound) null else hello?.rev) }
+    rewound
+}
+
+// Publish the reset epoch even if the link is cancelled while SQLite commits the reset.
+private suspend fun <T> AppStore.commitMirrorUpdate(commit: suspend () -> T): T = historyChanges.withLock {
+    currentCoroutineContext().ensureActive()
+    withContext(NonCancellable) { commit() }
+}
 
 /** Drain available catch-up in bounded transactions, without delaying a lone live event. */
 internal suspend fun collectMirrorEvents(

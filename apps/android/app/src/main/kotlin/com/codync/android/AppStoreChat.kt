@@ -5,6 +5,7 @@ import java.util.UUID
 import com.codync.android.core.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 // Conversations: opening a bot, history, sending and its retries.
@@ -219,6 +220,7 @@ fun AppStore.loadHistory(failed: () -> Unit = {}) {
 }
 
 private suspend fun AppStore.pageHistory(id: String) {
+    val epoch = state.value.threadHistoryEpoch
     // beforeSeq is the open window's oldest row, not the preview from before this chat was resident. When that
     // read already reached further back, stop; the screen asks again only while its earlier row is still showing.
     val last = published
@@ -230,32 +232,45 @@ private suspend fun AppStore.pageHistory(id: String) {
     // The oldest row SQLite handed the window, counting rows a queued removal hides from the screen.
     val before = floors[id] ?: Long.MAX_VALUE
     // Older rows the phone already stored come from SQLite before the computer is asked for a page of them.
-    if (!withContext(Dispatchers.IO) { requireNotNull(database).hasOlder(id, before) } && !fetchHistoryPage(id, before)) return
+    if (!withContext(Dispatchers.IO) { requireNotNull(database).hasOlder(id, before) } && !fetchHistoryPage(id, before, epoch)) return
     // The older rows are on the phone now. The window grows over them whatever they hold, so a page of only tool or
     // thought rows moves the chat too.
     // ponytail: a thread's chat held outside it ([holdChat]) keeps its widened window until the store resets; drop it as the thread closes if memory shows.
-    windows[id] = residency().widened(id)
+    historyChanges.withLock {
+        if (state.value.threadHistoryEpoch != epoch) throw CancellationException("Conversation history was reset")
+        windows[id] = residency().widened(id)
+    }
     refresh()
     // The window grew and the same rows came back: this chat's memory budget is spent.
-    if (floors[id] == before) mutableState.update { it.copy(historyEnd = it.historyEnd + (id to HistoryEnd.MemoryFull)) }
+    if (floors[id] == before) mutableState.update {
+        if (it.threadHistoryEpoch == epoch) it.copy(historyEnd = it.historyEnd + (id to HistoryEnd.MemoryFull)) else it
+    }
 }
 
 /** Stores the computer's page of [id]'s rows older than [before]. Whether it held any. */
-private suspend fun AppStore.fetchHistoryPage(id: String, before: Long): Boolean {
+private suspend fun AppStore.fetchHistoryPage(id: String, before: Long, epoch: Int): Boolean {
     val mirror = requireNotNull(database)
-    if (withContext(Dispatchers.IO) { mirror.historyComplete(id) }) {
-        mutableState.update { it.copy(historyEnd = it.historyEnd + (id to HistoryEnd.Complete)) }
-        return false
+    val heldComplete = withContext(Dispatchers.IO) { mirror.historyComplete(id) }
+    val entries = if (heldComplete) emptyList() else {
+        val response = historyQuery(buildJsonObject { put("botId", id); put("beforeSeq", before); put("limit", 100) })
+        response.jsonObject.getValue("entries").jsonArray.map { Entry.decode(it.jsonObject) }
     }
-    val response = ready().call("history", buildJsonObject { put("botId", id); put("beforeSeq", before); put("limit", 100) })
-    val entries = response.jsonObject.getValue("entries").jsonArray.map { Entry.decode(it.jsonObject) }
-    withContext(Dispatchers.IO) {
-        mirror.receive(entries)
-        if (entries.size < 100) mirror.finishHistory(id)
+    return historyChanges.withLock {
+        if (state.value.threadHistoryEpoch != epoch) {
+            if (!heldComplete) Analytics.capture(AnalyticsEvent.ChatHistoryPageDiscardedAfterReset)
+            throw CancellationException("Conversation history was reset")
+        }
+        val complete = entries.size < 100
+        if (!heldComplete) withContext(Dispatchers.IO) {
+            mirror.receive(entries)
+            if (complete) mirror.finishHistory(id)
+        }
+        // A reply for the chat just left is cached but doesn't mark it complete on screen.
+        if (heldComplete || complete && state.value.selectedBot == id) {
+            mutableState.update { it.copy(historyEnd = it.historyEnd + (id to HistoryEnd.Complete)) }
+        }
+        entries.isNotEmpty()
     }
-    // The reader may have gone to another chat while the computer answered: its rows are kept, but nothing here is theirs now.
-    if (entries.size < 100 && state.value.selectedBot == id) mutableState.update { it.copy(historyEnd = it.historyEnd + (id to HistoryEnd.Complete)) }
-    return entries.isNotEmpty()
 }
 
 /** The earlier row pages only once it is actually on screen, and only when that page would move the chat. */

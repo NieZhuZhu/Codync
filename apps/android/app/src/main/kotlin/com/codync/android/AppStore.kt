@@ -29,12 +29,15 @@ class AppStore internal constructor(
     internal val opened: (AppStore) -> Unit,
     /** A usage read finished (the account refreshes the Usage widget). */
     internal val usageRead: suspend (AppStore) -> Unit = {},
+    internal val historyQuery: suspend AppStore.(JsonObject) -> JsonElement = { ready().call("history", it) },
 ) {
     val id: String = computer.id
     private val job = SupervisorJob(parent)
     internal val contextScope = CoroutineScope(job + Dispatchers.Main.immediate)
     /** One change to this computer's saved copy at a time (`changeComputer`). */
     internal val computerChanges = Mutex()
+    // Mirror resets and history page commits publish their state before the other may run.
+    internal val historyChanges = Mutex()
     internal val screenTakeovers = Mutex()
     internal val attachments = AttachmentFiles(application, local.directory)
     internal val downloadLocks = ConcurrentHashMap<String, Mutex>()
