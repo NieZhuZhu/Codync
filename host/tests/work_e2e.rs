@@ -3600,6 +3600,67 @@ async fn a_plan_thread_only_reads_keeps_its_plan_and_starts_work_only_on_the_use
 }
 
 #[tokio::test]
+async fn a_typed_plan_start_reaches_the_plan_agent_and_dispatches_linked_work() {
+    let host = Host::start().await;
+    let bot = bot_with(&host, 1).await;
+    let title = "Login PLAN:save PLAN:propose";
+    host.call("send", json!({"botId": bot, "text": format!("/plan {title}"), "clientNonce": "open"})).await;
+    let plan = result(&host, &bot, title, "Plan: Saved").await;
+    let start = json!({"botId": bot, "taskId": plan["id"], "expectedThreadId": plan["thread"],
+        "text": "Start working", "clientNonce": "start"});
+    let sent = host.call("send", start.clone()).await;
+    result(&host, &bot, title, "Thread Start working:").await;
+    let work = result(&host, &bot, "Fix the login", "Report Fix the login").await;
+    assert_eq!(work["fromPlan"], json!({"task": plan["id"], "version": 1}));
+    assert_eq!(work["origin"], "bot");
+    let duplicate = host.call("send", start).await;
+    assert_eq!(duplicate["entry"]["id"], sent["entry"]["id"]);
+    let entries = transcript(&host, &bot, &plan).await;
+    let card = entries.iter().find(|e| e["data"]["planStart"]["version"] == 1).unwrap();
+    assert_eq!(card["data"]["selected"], "Start working");
+}
+
+#[tokio::test]
+async fn a_typed_plan_reply_still_reaches_the_agent_if_reopening_fails_after_handoff() {
+    let host = Host::start().await;
+    let bot = bot_with(&host, 1).await;
+    let title = "Login PLAN:save PLAN:propose";
+    host.call("send", json!({"botId": bot, "text": format!("/plan {title}"), "clientNonce": "open"})).await;
+    let plan = result(&host, &bot, title, "Plan: Saved").await;
+    let db = rusqlite::Connection::open(host.home.join("codync.db")).expect("open the test database");
+    db.execute_batch(
+        "CREATE TRIGGER reject_reopen BEFORE UPDATE ON kv WHEN OLD.k GLOB 'work.*'
+         BEGIN SELECT RAISE(ABORT, 'fixture reopen failure'); END;",
+    )
+    .unwrap();
+
+    let start = json!({"botId": bot, "taskId": plan["id"], "expectedThreadId": plan["thread"],
+        "text": "Start working", "clientNonce": "start"});
+    let error = host.refused("send", start.clone()).await;
+    assert!(error.contains("fixture reopen failure"), "{error}");
+    db.execute_batch("DROP TRIGGER reject_reopen;").unwrap();
+
+    let entries = wait("the plan agent to answer the accepted message", async || {
+        let entries = transcript(&host, &bot, &plan).await;
+        entries
+            .iter()
+            .any(|e| {
+                e["kind"] == "agent"
+                    && e["data"]["final"] == true
+                    && e["data"]["text"].as_str().is_some_and(|t| t.starts_with("Thread Start working:"))
+            })
+            .then_some(entries)
+    })
+    .await;
+    let card = entries.iter().find(|e| e["data"]["planStart"]["version"] == 1).unwrap();
+    assert_eq!(card["data"]["status"], "pending");
+    let saved = entries.iter().find(|e| e["data"]["clientNonce"] == "start").unwrap();
+    let duplicate = host.call("send", start).await;
+    assert_eq!(duplicate["entry"]["id"], saved["id"]);
+    assert!(duplicate["reopened"].is_null() && duplicate["queued"].is_null());
+}
+
+#[tokio::test]
 async fn retrying_a_plan_message_keeps_the_start_card_it_produced() {
     let host = Host::start().await;
     let bot = bot_with(&host, 1).await;

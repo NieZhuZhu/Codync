@@ -52,6 +52,127 @@ fn plan_with_start_card(hub: &Arc<Hub>) -> (BotConfig, String) {
 }
 
 #[tokio::test]
+async fn typed_start_applies_to_original_card_before_agent_can_replace_it() {
+    use super::super::thread::{self, Author};
+
+    let hub = hub();
+    let (plan_thread, original) = plan_with_start_card(&hub);
+    let mut owner = hub.store.bot("b1").unwrap().unwrap().config;
+    owner.max_threads = Some(0);
+    hub.store.save_bot(&owner).unwrap();
+    let mut actor = hub.attach_bot_for_test(&plan_thread.id);
+    let text = "Start working";
+    let nonce = "start-work";
+    let sent = on_message(&hub, "b1", "p1", Some(&plan_thread.id), text, nonce, |start_card| {
+        let author = Author::User { uploads: &[], expected: Some(&plan_thread.id), start_card };
+        let sent = thread::send(&hub, "b1", "p1", text, nonce, author, |_, _| Ok(()))?;
+        let Cmd::SendWhen { entry_id, text: prompt, mut ready, .. } = actor.try_recv().unwrap() else {
+            panic!("expected a gated send to the plan actor");
+        };
+        assert_eq!(sent["entry"]["id"], entry_id);
+        assert!(prompt.contains(text));
+        assert_eq!(ready.try_recv(), Ok(()));
+        // Let the agent replace the plan as soon as it receives the message.
+        assert_eq!(tools::call(&hub, &plan_thread.id, tools::SAVE, &json!({"text": "# Revised"}))?["version"], 2);
+        tools::call(&hub, &plan_thread.id, tools::PROPOSE, &json!({}))?;
+        Ok(sent)
+    })
+    .unwrap();
+    assert_eq!((sent["reopened"].as_bool(), sent["queued"].as_bool()), (Some(true), Some(false)));
+
+    let original = hub.store.entry(&original).unwrap();
+    assert_eq!(original.data["status"], "answered", "the replacement save must not expire the user's choice");
+    assert_eq!(original.data["selected"], text);
+    let plan = plan_task(&hub.store, "b1", "p1").unwrap();
+    let replacement = hub.store.entry(plan.start_card.as_deref().unwrap()).unwrap();
+    assert_eq!(replacement.data["status"], "pending");
+    assert_eq!(replacement.data["planStart"]["version"], 2);
+    assert_eq!(plan.started.len(), 1);
+    let work = tasks::load(&hub.store, "b1").into_iter().find(|t| t.id == plan.started[0]).unwrap();
+    let from = work.from_plan.unwrap();
+    assert_eq!((from.task.as_str(), from.version), ("p1", 1));
+    assert!(matches!(work.source, Source::Bot));
+    assert!(work.brief.contains("# Login") && !work.brief.contains("# Revised"));
+
+    let duplicate = thread::message(&hub, "b1", "p1", Some(&plan_thread.id), text, &[], nonce).unwrap();
+    assert_eq!(duplicate["entry"]["id"], sent["entry"]["id"]);
+    assert!(duplicate["reopened"].is_null() && duplicate["queued"].is_null());
+    assert!(actor.try_recv().is_err());
+    assert_eq!(hub.store.entry(&replacement.id).unwrap().data["status"], "pending");
+}
+
+#[tokio::test]
+async fn a_typed_start_does_not_apply_when_the_actor_rejects_the_send() {
+    let hub = hub();
+    let (thread, card) = plan_with_start_card(&hub);
+    drop(hub.attach_bot_for_test(&thread.id));
+    let send = || super::super::thread::message(&hub, "b1", "p1", Some(&thread.id), "1", &[], "start-work");
+
+    assert!(format!("{:#}", send().unwrap_err()).contains("bot stopped"));
+    let saved = hub.store.find_by_nonce(&thread.id, "start-work").unwrap();
+    let mut actor = hub.attach_bot_for_test(&thread.id);
+    let duplicate = send().unwrap();
+    assert_eq!(duplicate["entry"]["id"], saved.id);
+    assert!(duplicate["reopened"].is_null() && duplicate["queued"].is_null());
+    assert!(actor.try_recv().is_err());
+    let plan = plan_task(&hub.store, "b1", "p1").unwrap();
+    assert_eq!(plan.status, Status::Done);
+    assert_eq!(plan.start_card.as_deref(), Some(card.as_str()));
+    assert!(plan.started.is_empty());
+    assert_eq!(hub.store.entry(&card).unwrap().data["status"], "pending");
+}
+
+#[tokio::test]
+async fn a_queued_typed_choice_applies_without_waiting_for_the_running_turn() {
+    let hub = hub();
+    let (thread, card) = plan_with_start_card(&hub);
+    tasks::change(&hub, "b1", |all| {
+        tasks::find(all, "p1")?.status = Status::Working;
+        Ok(())
+    })
+    .unwrap();
+    hub.set_runtime(&thread.id, |runtime| runtime.status = crate::hub::BotStatus::Working);
+    let mut actor = hub.attach_bot_for_test(&thread.id);
+
+    let sent = super::super::thread::message(&hub, "b1", "p1", Some(&thread.id), "2", &[], "not-yet").unwrap();
+    assert_eq!((sent["reopened"].as_bool(), sent["queued"].as_bool()), (Some(false), Some(true)));
+    let Cmd::SendWhen { mut ready, .. } = actor.try_recv().unwrap() else {
+        panic!("expected a gated send to the plan actor");
+    };
+    assert_eq!(ready.try_recv(), Ok(()));
+    assert_eq!(hub.store.entry(&card).unwrap().data["selected"], "Not yet");
+    assert!(plan_task(&hub.store, "b1", "p1").unwrap().started.is_empty());
+}
+
+#[tokio::test]
+async fn a_stale_choice_cannot_answer_a_replacement_and_partial_text_is_feedback() {
+    use super::super::thread::{self, Author};
+
+    let hub = hub();
+    let (plan_thread, original) = plan_with_start_card(&hub);
+    let mut actor = hub.attach_bot_for_test(&plan_thread.id);
+    on_message(&hub, "b1", "p1", Some(&plan_thread.id), "1", "stale", |start_card| {
+        assert_eq!(start_card, Some(original.as_str()));
+        tools::call(&hub, &plan_thread.id, tools::SAVE, &json!({"text": "# Revised"}))?;
+        tools::call(&hub, &plan_thread.id, tools::PROPOSE, &json!({}))?;
+        let author = Author::User { uploads: &[], expected: Some(&plan_thread.id), start_card };
+        thread::send(&hub, "b1", "p1", "1", "stale", author, |_, _| Ok(()))
+    })
+    .unwrap();
+    assert!(matches!(actor.try_recv().unwrap(), Cmd::Send { .. }));
+    let plan = plan_task(&hub.store, "b1", "p1").unwrap();
+    let replacement = plan.start_card.unwrap();
+    assert!(plan.started.is_empty());
+    assert_eq!(hub.store.entry(&replacement).unwrap().data["status"], "pending");
+
+    let sent = thread::message(&hub, "b1", "p1", Some(&plan_thread.id), "Start", &[], "partial").unwrap();
+    assert!(matches!(actor.try_recv().unwrap(), Cmd::Send { .. }));
+    assert_eq!(sent["entry"]["data"]["planFeedback"]["taskId"], "p1");
+    assert_eq!(hub.store.entry(&replacement).unwrap().data["status"], "expired");
+    assert!(plan_task(&hub.store, "b1", "p1").unwrap().started.is_empty());
+}
+
+#[tokio::test]
 async fn plan_feedback_closes_its_start_card_before_actor_handoff() {
     let hub = hub();
     let (thread, old) = plan_with_start_card(&hub);

@@ -13,6 +13,7 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::sync::oneshot;
 
 /// What a task keeps of the user's words for its next report at most.
 const TOLD_KEPT: usize = 20;
@@ -216,8 +217,8 @@ pub(super) fn send(
         }
         check(archived, &owner)
     })?;
-    // Under the box's lock to the end: the task's end and the dispatcher's look at its thread come before all of
-    // this or after it, so neither ends a thread a message is on its way to.
+    // Hold the box lock through mailbox acceptance so the dispatcher can't end the thread mid-send.
+    let mut accepted_choice = None;
     let (entry, reopened, queued) = tasks::change(hub, bot, |tasks| {
         let task = tasks::find(tasks, id)?;
         let mut thread = resolve_thread(&hub.store, task, expected)?;
@@ -257,19 +258,33 @@ pub(super) fn send(
             by.mark(&mut data, text);
         }
         let queued = ready_to_post(hub, &thread);
-        let (entry, added) = match author {
+        let (entry, added, choice) = match author {
             Author::User { start_card: Some(card), .. } => {
-                super::plan::start::save_feedback(hub, bot, tasks, id, &thread, card, data)?
+                super::plan::start::save_reply(hub, bot, tasks, id, &thread, card, data)?
             }
-            _ => messages::save_once(hub, &thread, data)?,
+            _ => {
+                let (entry, added) = messages::save_once(hub, &thread, data)?;
+                (entry, added, None)
+            }
         };
         if !added {
             return Ok((entry, None, None));
         }
-        hand_on(hub, &thread, &entry)?;
+        if let Some(choice) = choice {
+            let (release, ready) = oneshot::channel();
+            messages::hand_on_when(hub, &thread, &entry, Some(ready))?;
+            accepted_choice = Some((choice, release));
+        } else {
+            hand_on(hub, &thread, &entry)?;
+        }
         let reopened = finish_reopen(hub, &owner, tasks, id, reopening)?;
         Ok((entry, Some(reopened), Some(queued)))
     })?;
+    // The mailbox took the message, but the actor waits while the choice takes the box lock again.
+    if let Some((choice, release)) = accepted_choice {
+        choice.apply(hub, bot, id);
+        let _ = release.send(());
+    }
     if reopened == Some(true) {
         // It shows under Threads again, and what follows the bot from outside its chat counts it working.
         super::dispatch(hub, bot);

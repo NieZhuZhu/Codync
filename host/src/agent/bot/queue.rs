@@ -30,24 +30,11 @@ impl Actor {
                 self.enqueue(Queued::Watchdog(stuck), done_tx).await;
             }
             Cmd::TaskAnswer { prompt, hops } => self.enqueue(Queued::TaskAnswer { prompt, hops }, done_tx).await,
-            Cmd::Send { lane, entry_id, mut text } => {
-                if self.cfg.plan
-                    && let Some(entry) = self.hub.store.entry(&entry_id).filter(|e| e.data["planFeedback"].is_object())
-                {
-                    // A retry must not answer a different card that appeared after the feedback was saved.
-                    if entry.pending_plan_feedback().is_some_and(|(owner, _)| owner == self.cfg.owner())
-                        && entry.bot_id == self.cfg.id
-                        && lane.chat == self.cfg.id
-                        && self.queued_at(&entry_id).is_none()
-                    {
-                        self.enqueue(Queued::User { lane, entry_id, text }, done_tx).await;
-                    }
-                    return true;
-                }
-                // What the user writes where a card waits answers it (a thread's too): the agent reads it.
-                if !self.try_decision_message(&lane, &entry_id, &mut text) {
-                    self.enqueue(Queued::User { lane, entry_id, text }, done_tx).await;
-                }
+            Cmd::Send { lane, entry_id, text } => self.on_send(lane, entry_id, text, done_tx).await,
+            Cmd::SendWhen { lane, entry_id, text, ready } => {
+                // A failed task write drops the signal, not the message the mailbox already accepted.
+                let _ = ready.await;
+                self.on_send(lane, entry_id, text, done_tx).await;
             }
             Cmd::Steer { entry_id } => self.steer(entry_id).await,
             Cmd::PeerGone { thread, data } => work::peer::told_gone(&self.hub, &self.cfg, &thread, data),
@@ -243,6 +230,26 @@ impl Actor {
             Cmd::Shutdown => return false,
         }
         true
+    }
+
+    async fn on_send(&mut self, lane: Lane, entry_id: String, mut text: String, done_tx: &mpsc::UnboundedSender<Done>) {
+        if self.cfg.plan
+            && let Some(entry) = self.hub.store.entry(&entry_id).filter(|e| e.data["planFeedback"].is_object())
+        {
+            // A retry must not answer a different card that appeared after the feedback was saved.
+            if entry.pending_plan_feedback().is_some_and(|(owner, _)| owner == self.cfg.owner())
+                && entry.bot_id == self.cfg.id
+                && lane.chat == self.cfg.id
+                && self.queued_at(&entry_id).is_none()
+            {
+                self.enqueue(Queued::User { lane, entry_id, text }, done_tx).await;
+            }
+            return;
+        }
+        // What the user writes where a card waits answers it (a thread's too): the agent reads it.
+        if !self.try_decision_message(&lane, &entry_id, &mut text) {
+            self.enqueue(Queued::User { lane, entry_id, text }, done_tx).await;
+        }
     }
 
     /// Queues `item`, and starts it right away when the bot is free.

@@ -260,8 +260,26 @@ fn pending(hub: &Hub, card: &str) -> Option<Entry> {
     hub.store.entry(card).filter(|c| decision::Status::of(&c.data) == Some(decision::Status::Pending))
 }
 
-/// Under the box lock, save feedback and close the exact card it superseded in one write.
-pub(in crate::chat::work) fn save_feedback(
+/// The choice a newly saved reply named on its exact start card.
+pub(in crate::chat::work) struct TypedChoice {
+    card: String,
+    choice: String,
+}
+
+impl TypedChoice {
+    pub(in crate::chat::work) fn apply(self, hub: &Arc<Hub>, bot: &str, task_id: &str) {
+        if let Some(card) = pending(hub, &self.card)
+            && let Some(task) = super::plan_task(&hub.store, bot, task_id)
+            && task.thread.as_deref() == Some(card.bot_id.as_str())
+            && let Err(error) = answer_start(hub, bot, &task, &card, &self.choice)
+        {
+            not_started(hub, &task, &error);
+        }
+    }
+}
+
+/// Under the box lock, save the reply. Feedback closes the exact card in the same write.
+pub(in crate::chat::work) fn save_reply(
     hub: &Hub,
     bot: &str,
     tasks: &mut [Task],
@@ -269,19 +287,24 @@ pub(in crate::chat::work) fn save_feedback(
     thread: &BotConfig,
     card: &str,
     mut data: Value,
-) -> Result<(Entry, bool)> {
+) -> Result<(Entry, bool, Option<TypedChoice>)> {
     let task = tasks::find(tasks, task_id)?;
+    let save = |data| messages::save_once(hub, thread, data).map(|(entry, added)| (entry, added, None));
     if task.start_card.as_deref() != Some(card) {
-        return messages::save_once(hub, thread, data);
+        return save(data);
     }
-    let text = data["text"].as_str().unwrap_or_default();
-    let Some(mut card) = hub.store.read_entry(card)?.filter(|c| {
-        c.bot_id == thread.id
-            && decision::Status::of(&c.data) == Some(decision::Status::Pending)
-            && decision::pick(&decision::choices(c), text, true).is_none()
-    }) else {
-        return messages::save_once(hub, thread, data);
+    let Some(mut card) = hub
+        .store
+        .read_entry(card)?
+        .filter(|c| c.bot_id == thread.id && decision::Status::of(&c.data) == Some(decision::Status::Pending))
+    else {
+        return save(data);
     };
+    let text = data["text"].as_str().unwrap_or_default();
+    if let Some(choice) = decision::pick(&decision::choices(&card), text, true) {
+        let (entry, added) = messages::save_once(hub, thread, data)?;
+        return Ok((entry, added, added.then_some(TypedChoice { card: card.id, choice })));
+    }
     decision::mark_expired(&mut card.data, "the plan moved on");
     task.start_card = None;
     data["status"] = "queued".into();
@@ -301,18 +324,7 @@ pub(in crate::chat::work) fn save_feedback(
     } else {
         tasks::find(tasks, task_id)?.start_card = Some(card.id);
     }
-    Ok((entry, added))
-}
-
-/// The user typed a choice on `card`; starting the work can take the box lock again.
-pub(super) fn typed_choice(hub: &Arc<Hub>, bot: &str, task_id: &str, card: &str, text: &str) {
-    if let Some(card) = pending(hub, card)
-        && let Some(choice) = decision::pick(&decision::choices(&card), text, true)
-        && let Some(task) = super::plan_task(&hub.store, bot, task_id)
-        && let Err(error) = answer_start(hub, bot, &task, &card, &choice)
-    {
-        not_started(hub, &task, &error);
-    }
+    Ok((entry, added, None))
 }
 
 /// `/start` in plan `task`'s thread: work starts from its latest saved plan now (an open start card closes as

@@ -321,7 +321,7 @@ pub(super) fn row_fields(store: &Store, task: &Task, status: Status) -> Map<Stri
 }
 
 /// A message the user writes to plan `task_id` of `bot` (`thread::message`): `/start` starts work from the latest plan
-/// without reaching the agent. Pass the card open on arrival to `send`, and handle a named choice after the send.
+/// without reaching the agent. For other messages, pass the card open on arrival to `send`.
 pub(super) fn on_message(
     hub: &Arc<Hub>,
     bot: &str,
@@ -355,13 +355,7 @@ pub(super) fn on_message(
         start::by_command(hub, bot, &task);
         return Ok(json!({"entry": entry, "reopened": false, "queued": false}));
     }
-    let sent = send(task.start_card.as_deref())?;
-    if !sent["queued"].is_null()
-        && let Some(card) = task.start_card.as_deref()
-    {
-        start::typed_choice(hub, bot, task_id, card, text);
-    }
-    Ok(sent)
+    send(task.start_card.as_deref())
 }
 
 /// The latest plan of plan task `task` of `bot`, or the version asked (`readPlan`): its text with every version listed.

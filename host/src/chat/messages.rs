@@ -56,6 +56,15 @@ pub(super) fn save_once(hub: &Hub, cfg: &BotConfig, mut data: Value) -> Result<(
 
 /// [`post`]'s second half: the saved message `e` goes to the bot's agent, or to a group's members.
 pub fn hand_on(hub: &Arc<Hub>, cfg: &BotConfig, e: &Entry) -> Result<()> {
+    hand_on_when(hub, cfg, e, None)
+}
+
+pub(super) fn hand_on_when(
+    hub: &Arc<Hub>,
+    cfg: &BotConfig,
+    e: &Entry,
+    ready: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<()> {
     // `/side <question>`: answered off to the side, never as a turn the bot's queue has to run.
     if e.data["side"] == true {
         crate::chat::side::handle(hub, cfg, e);
@@ -73,7 +82,12 @@ pub fn hand_on(hub: &Arc<Hub>, cfg: &BotConfig, e: &Entry) -> Result<()> {
     } else {
         // `/skill …` reaches the agent as "read this skill first"; the chat keeps what was typed.
         let prompt = crate::chat::prompt::of_entry(hub, cfg, e);
-        hub.send_cmd(&cfg.id, Cmd::Send { lane, entry_id: e.id.clone(), text: prompt })?;
+        let entry_id = e.id.clone();
+        let cmd = match ready {
+            Some(ready) => Cmd::SendWhen { lane, entry_id, text: prompt, ready },
+            None => Cmd::Send { lane, entry_id, text: prompt },
+        };
+        hub.send_cmd(&cfg.id, cmd)?;
     }
     Ok(())
 }
