@@ -116,8 +116,8 @@ fn save(hub: &Arc<Hub>, cfg: &BotConfig, args: &Value) -> Result<Value> {
 fn propose(hub: &Arc<Hub>, cfg: &BotConfig, args: &Value) -> Result<Value> {
     let (bot, task) = plan_of(hub, cfg, PROPOSE)?;
     let plan = hub.store.plan(&cfg.id, None)?.ok_or_else(|| anyhow!("save the plan with save_plan first"))?;
-    if let Some(card) = task.start_card.as_deref() {
-        let reason = proposal_refusal_reason(hub, &cfg.id, &bot, &task.id, card);
+    if let Some(card) = super::open_start_card(&hub.store, &task) {
+        let reason = proposal_refusal_reason(hub, &cfg.id, &bot, &task.id, &card.id);
         let properties = json!({"reason": reason});
         analytics::capture(hub, Event::PlanWorkProposalRefused, properties.as_object().cloned().unwrap_or_default());
         bail!("a start card is already open: wait for the user's answer");

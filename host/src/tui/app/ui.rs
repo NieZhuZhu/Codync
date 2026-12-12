@@ -152,12 +152,6 @@ pub enum ConfirmAct {
         bot: String,
         turn_on: BothOn,
     },
-    /// Forgets a fact: its line taken out of the layer's `MEMORY.md`.
-    ForgetMemoryLine {
-        bot: String,
-        shared: bool,
-        line: String,
-    },
     /// Deletes a memory note, over the content with hash `base`.
     DeleteMemoryFile {
         bot: String,
@@ -352,10 +346,10 @@ pub const FIELDS: [Field; 45] = [
     Field::SharedFolders,
     Field::WorktreeMode,
     Field::Folder,
-    Field::MaxThreads,
     Field::ThreadWorktrees,
     // Limits: the bot's brakes, together (docs/features/usage-limits.md#usage-brakes): near the usage limit, then on
     // work without the user. A group's are in its own form.
+    Field::MaxThreads,
     Field::SlowNearLimit,
     Field::PauseNearLimit,
     Field::Limit(LimitKey::BackgroundNearLimit),

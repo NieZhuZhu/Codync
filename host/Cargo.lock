@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "codync-host"
-version = "2.61.1"
+version = "2.62.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -968,6 +968,7 @@ dependencies = [
  "unicode-width",
  "url",
  "uuid",
+ "windows",
  "windows-registry",
  "windows-sys 0.61.2",
  "x-wing",
@@ -977,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "codync-mem"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "rusqlite",
  "serde",

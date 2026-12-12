@@ -2117,6 +2117,21 @@ for (const pageReturned of [false, true]) {
   })
 }
 
+test('a task card search opens the card named by the host', async (t) => {
+  const { store, connect, send } = storeWithStream(t)
+  const named = taskCard(2)
+  const newer = taskCard(3)
+  await connect(newer.rev, 3)
+  send({ type: 'bot', bot: {
+    id: 'a', rev: named.rev - 1, status: 'needsYou',
+    work: [{ id: named.data.task, title: 'Approve a change', status: 'needsYou', card: { id: named.id } }],
+  } })
+  send({ type: 'entry', entry: named })
+  send({ type: 'entry', entry: newer })
+
+  assert.deepEqual(await store.cardOf('a', named.data.task!), named)
+})
+
 test('a task card search pages on an older host and stops after five distinct pages', { timeout: 5000 }, async (t) => {
   const card = taskCard(102)
   const rows = Array.from({ length: 701 }, (_, i) => i + 1 === card.seq ? card : chatRow(i + 1))

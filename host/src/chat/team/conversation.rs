@@ -272,7 +272,9 @@ pub(super) fn open(hub: &Hub, conversation: &str, request: &New<'_>) -> Result<S
         let Side::Bot(bot) = side else { continue };
         let data = json!({
             "text": truncate(request.text, LINK_BYTES), "style": "info",
-            "conversation": {"id": conversation, "name": other.name(), "status": RequestStatus::Queued},
+            "conversation": {
+                "id": conversation, "name": other.name(), "status": RequestStatus::Queued, "incoming": new_turn == 1,
+            },
         });
         // The recipient's opens its next turn.
         let turn = hub.store.max_turn(&bot.id) + new_turn;
@@ -307,16 +309,27 @@ fn change(hub: &Hub, entry: &str, change: impl FnOnce(&mut Record)) -> Option<Re
         tracing::warn!(entry, error = format!("{error:#}"), "couldn't save a bot request");
     }
     let record = changed?;
-    for link in &record.links {
+    show_status(hub, entry, &record.links);
+    Some(record)
+}
+
+/// Shows request `entry`'s status on its `links`. Each link reads the status under the lock every save of the request
+/// takes (`Hub::edit_entry`), so a change that lands meanwhile (a Stop while the recipient takes it up) isn't written
+/// over by an older one.
+pub(super) fn show_status(hub: &Hub, entry: &str, links: &[String]) {
+    for link in links {
         let _ = hub.edit_entry(link, |e| {
-            if e.data["conversation"]["status"] == json!(record.status) {
+            let Some(status) = hub.store.entry(entry).and_then(|r| r.data.get("request")?.get("status").cloned())
+            else {
+                return Ok(false);
+            };
+            if e.data["conversation"]["status"] == status {
                 return Ok(false);
             }
-            e.data["conversation"]["status"] = json!(record.status);
+            e.data["conversation"]["status"] = status;
             Ok(true)
         });
     }
-    Some(record)
 }
 
 /// The recipient (or its computer) took the request.

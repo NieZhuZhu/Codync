@@ -38,7 +38,7 @@ import { ThreadRunOptions } from './RunOptions'
 import { workingSteps } from './trace-turns'
 import { StopWorkDialog } from './WorkDialogs'
 import { useDoubleEsc } from './double-esc'
-import { canRewind, rewindable } from '@shared/rewind'
+import { rewindable } from '@shared/rewind'
 import { RewindDialog, type RewindTarget } from './RewindDialog'
 import { WORK_MARK, WorkDot } from './WorkMark'
 import { Timer } from './WorkingIndicator'
@@ -127,7 +127,7 @@ export function ThreadChat({ bot, task, openChat }: { bot: Bot; task: WorkTask; 
   const [stopping, setStopping] = useState(false)
   const [rewinding, setRewinding] = useState<RewindTarget | null>(null)
   // The user's messages to a thread they can write to offer going back to them, on a computer that rewinds.
-  const rewinds = task.talk && !store.mismatch && canRewind(store.hostVersion?.version)
+  const rewinds = task.talk && store.hostSupported
   // Esc twice stops the thread's task, as its stop button does (the double press is the confirmation).
   useDoubleEsc(live, () => store.stopWork(bot.id, task.id, 'doubleEsc'))
   const bar = useContext(WindowBarSlots)

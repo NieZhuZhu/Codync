@@ -19,7 +19,7 @@ import {
 import { normalizePullRequest, type PullRequest } from '@shared/pull-request'
 import type { CallLine } from '@shared/calls'
 import { localEntryId, unsentEntries } from '@shared/threads'
-import { pendingCards, type ThreadModel, type ThreadOptions, type ThreadSetup } from '@shared/work'
+import { OLD_MAX_THREADS, pendingCards, type ThreadModel, type ThreadOptions, type ThreadSetup } from '@shared/work'
 import { normalizePlanText, type PlanText } from '@shared/plans'
 import type { Login } from '@shared/fallbacks'
 import { HostError, type HostClient } from '../client/host-client'
@@ -581,6 +581,11 @@ export class BotStore extends BotSync {
   /** A bot's threads at once may be Unlimited here (`maxThreads` null). */
   get unlimitedThreads() {
     return this.hello?.unlimitedThreads === true
+  }
+
+  /** The most a bot's threads at once may be set to here. */
+  get maxThreadsLimit() {
+    return this.hello?.maxThreadsLimit ?? OLD_MAX_THREADS
   }
 
   /** Bots have shared folders here, linked into each new worktree of a project. */
@@ -1483,7 +1488,11 @@ export class BotStore extends BotSync {
   /** The task's pending card, loading up to `CARD_PAGES` earlier pages to find it. */
   async cardOf(botId: string, taskId: string, signal?: AbortSignal): Promise<Entry | undefined> {
     if (signal?.aborted) return
-    const findCard = () => pendingCards(this.allEntries(botId)).get(taskId)
+    const findCard = () => {
+      const entries = this.allEntries(botId)
+      const id = this.bots.get(botId)?.work.find((task) => task.id === taskId)?.card?.id
+      return id ? entries.find((entry) => entry.id === id && !entry.data.removed) : pendingCards(entries).get(taskId)
+    }
     const card = findCard()
     const stream = this.historyStream
     if (card || !stream || !this.canLoadOlder(botId)) return card
