@@ -297,7 +297,10 @@ export class IslandModel extends Observable {
     clearTimeout(this.noticeTimer)
     const now = Date.now()
     let next = this.pendingNotices.shift()
-    while (next?.expiresAt !== undefined && next.expiresAt <= now) next = this.pendingNotices.shift()
+    while (next?.expiresAt !== undefined && next.expiresAt <= now) {
+      window.codync.island.track({ event: 'island_queued_reply_expired' })
+      next = this.pendingNotices.shift()
+    }
     this.notice = next?.notice ?? null
     if (next?.expiresAt !== undefined) this.noticeTimer = setTimeout(() => this.dismissNotice(), next.expiresAt - now)
   }

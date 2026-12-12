@@ -817,6 +817,7 @@ export class BotSync extends BotMirror {
       this.pendingBotDeletions.delete(id)
       if (bot !== null || this.bots.get(id)?.rev !== heldRev) return
       this.applyBotDeletion(id, pending.rev, this.restoring)
+      analytics.track({ event: 'stale_bot_removed_after_deletion' })
       this.changed()
       this.scheduleSave()
     } catch (error) {

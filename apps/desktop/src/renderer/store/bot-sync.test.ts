@@ -34,6 +34,7 @@ Object.assign(globalThis, {
 const { MIN_HOST } = await import('@shared/compat')
 const { BotSync } = await import('./bot-sync.ts')
 const { BotStore } = await import('./bot-store.ts')
+const { analytics } = await import('./analytics.ts')
 const { HostClient, HostError, parseEvent } = await import('../client/host-client.ts')
 const { draftOf, normalizeBot } = await import('@shared/models')
 const { prefs } = await import('../lib/prefs.ts')
@@ -682,6 +683,7 @@ test('a restore drops a bot saved ahead of the desktop event cursor', async (t) 
 for (const result of ['absent', 'present', 'different host', 'newer update', 'reconnect', 'legacy complete', 'legacy interrupted'] as const) {
   test(`an older deletion is reconciled with the reconnected host: ${result}`, { timeout: 5000 }, async (t) => {
     const reads: DeferredCall<unknown>[] = []
+    const track = t.mock.method(analytics, 'track', () => {})
     const { store, connect, send, update, requests, nextStream, drop } = storeWithStream(t, async (method, body) => {
       if (method === 'updateBot') return { bot: { id: 'a', name: 'Discarded save', rev: 130 } }
       if (method === 'getBot') return new Promise((reply, reject) => { reads.push({ body: body as Record<string, unknown>, reply, reject }) })
@@ -729,6 +731,8 @@ for (const result of ['absent', 'present', 'different host', 'newer update', 're
     }
     const deleted = result === 'absent' || result === 'reconnect' || result === 'legacy complete'
     assert.equal(store.bots.has('a'), !deleted)
+    assert.deepEqual(track.mock.calls.map((call) => call.arguments[0]),
+      deleted ? [{ event: 'stale_bot_removed_after_deletion' }] : [])
     assert.equal(store.selection, deleted ? null : 'a')
     assert.equal(store.allEntries('a').length, deleted ? 0 : 1)
     assert.deepEqual(reads[0]?.body, { botId: 'a' })
@@ -3800,12 +3804,14 @@ for (const wait of ['just before expiry', 'at expiry', 'long after expiry'] as c
   test(`a room error does not restart a queued reply's lifetime: ${wait}`, async (t) => {
     const oldWindow = globalThis.window
     let publish!: (summary: IslandSummary) => void
+    const tracked: AnalyticsEvent[] = []
     const noop = () => {}
     Object.assign(globalThis, { window: { addEventListener: noop, codync: {
       speech: { available: false },
       island: {
         onSummary: (receive: typeof publish) => { publish = receive },
         onScreen: noop, onHover: noop, onKey: noop, onVoiceKey: noop, setShape: noop,
+        track: (event: AnalyticsEvent) => tracked.push(event),
         state: async () => ({ screen: { notch: null }, summary: { bots: [], permissions: [], usage: [] } }),
       },
     } } })
@@ -3839,6 +3845,7 @@ for (const wait of ['just before expiry', 'at expiry', 'long after expiry'] as c
     assert.equal(island.notice, null, 'the reply is gone at its original deadline')
     summary(batch)
     assert.equal(island.mode, 'hidden', 'the same summary cannot revive a reply')
+    assert.deepEqual(tracked, wait === 'just before expiry' ? [] : [{ event: 'island_queued_reply_expired' }])
   })
 }
 
