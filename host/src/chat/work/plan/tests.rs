@@ -118,7 +118,7 @@ async fn a_typed_start_does_not_apply_when_the_actor_rejects_the_send() {
     let plan = plan_task(&hub.store, "b1", "p1").unwrap();
     assert_eq!(plan.status, Status::Done);
     assert_eq!(plan.start_card.as_deref(), Some(card.as_str()));
-    assert!(plan.started.is_empty());
+    assert_eq!(plan.started, [] as [String; 0]);
     assert_eq!(hub.store.entry(&card).unwrap().data["status"], "pending");
 }
 
@@ -141,7 +141,7 @@ async fn a_queued_typed_choice_applies_without_waiting_for_the_running_turn() {
     };
     assert_eq!(ready.try_recv(), Ok(()));
     assert_eq!(hub.store.entry(&card).unwrap().data["selected"], "Not yet");
-    assert!(plan_task(&hub.store, "b1", "p1").unwrap().started.is_empty());
+    assert_eq!(plan_task(&hub.store, "b1", "p1").unwrap().started, [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -162,14 +162,14 @@ async fn a_stale_choice_cannot_answer_a_replacement_and_partial_text_is_feedback
     assert!(matches!(actor.try_recv().unwrap(), Cmd::Send { .. }));
     let plan = plan_task(&hub.store, "b1", "p1").unwrap();
     let replacement = plan.start_card.unwrap();
-    assert!(plan.started.is_empty());
+    assert_eq!(plan.started, [] as [String; 0]);
     assert_eq!(hub.store.entry(&replacement).unwrap().data["status"], "pending");
 
     let sent = thread::message(&hub, "b1", "p1", Some(&plan_thread.id), "Start", &[], "partial").unwrap();
     assert!(matches!(actor.try_recv().unwrap(), Cmd::Send { .. }));
     assert_eq!(sent["entry"]["data"]["planFeedback"]["taskId"], "p1");
     assert_eq!(hub.store.entry(&replacement).unwrap().data["status"], "expired");
-    assert!(plan_task(&hub.store, "b1", "p1").unwrap().started.is_empty());
+    assert_eq!(plan_task(&hub.store, "b1", "p1").unwrap().started, [] as [String; 0]);
 }
 
 #[tokio::test]

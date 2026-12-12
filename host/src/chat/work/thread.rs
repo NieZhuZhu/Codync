@@ -258,14 +258,11 @@ pub(super) fn send(
             by.mark(&mut data, text);
         }
         let queued = ready_to_post(hub, &thread);
-        let (entry, added, choice) = match author {
-            Author::User { start_card: Some(card), .. } => {
-                super::plan::start::save_reply(hub, bot, tasks, id, &thread, card, data)?
-            }
-            _ => {
-                let (entry, added) = messages::save_once(hub, &thread, data)?;
-                (entry, added, None)
-            }
+        let (entry, added, choice) = if let Author::User { start_card: Some(card), .. } = author {
+            super::plan::start::save_reply(hub, bot, tasks, id, &thread, card, data)?
+        } else {
+            let (entry, added) = messages::save_once(hub, &thread, data)?;
+            (entry, added, None)
         };
         if !added {
             return Ok((entry, None, None));
