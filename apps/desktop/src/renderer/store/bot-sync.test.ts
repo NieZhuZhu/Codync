@@ -679,6 +679,66 @@ test('a restore drops a bot saved ahead of the desktop event cursor', async (t) 
   assert.deepEqual([...store.bots.keys()], ['kept'])
 })
 
+for (const result of ['absent', 'present', 'different host', 'newer update', 'reconnect', 'legacy complete', 'legacy interrupted'] as const) {
+  test(`an older deletion is reconciled with the reconnected host: ${result}`, { timeout: 5000 }, async (t) => {
+    const reads: DeferredCall<unknown>[] = []
+    const { store, connect, send, update, requests, nextStream, drop } = storeWithStream(t, async (method, body) => {
+      if (method === 'updateBot') return { bot: { id: 'a', name: 'Discarded save', rev: 130 } }
+      if (method === 'getBot') return new Promise((reply, reject) => { reads.push({ body: body as Record<string, unknown>, reply, reject }) })
+      return hostHello
+    })
+    await connect(100, 2)
+    update('a', 99, 'idle', null)
+    send({ type: 'entry', entry: restoredEntry('history', 100, 'Earlier message') })
+    store.selection = 'a'
+    await store.save({ ...draftOf(store.bots.get('a')!), name: 'Discarded save' })
+
+    const epoch = store.syncEpoch
+    let current = await connect(140, 1)
+    send({ type: 'icons' })
+    // The live tail can buffer a deletion while catch-up is built, before hello reads the global rev.
+    send({ type: 'bot', bot: { id: 'a', rev: 125, deleted: true } })
+    await nextTurn()
+    assert.equal(store.syncEpoch, epoch, 'unrelated revisions mask the rollback')
+    assert.deepEqual(requests, [0, 100])
+    assert.equal(store.bots.get('a')?.name, 'Discarded save', 'wait for an authoritative answer')
+
+    if (result === 'newer update') update('a', 128, 'idle', null)
+    if (result === 'reconnect') current = await connect(145, 0)
+    if (result === 'legacy complete' || result === 'legacy interrupted') {
+      assert.ok(reads[0])
+      const opened = nextStream()
+      reads[0].reject(new HostError(404, 'unknown method'))
+      const snapshot = await opened
+      snapshot({ type: 'hello', hostId: 'host', rev: 140, catchUp: result === 'legacy complete' ? 1 : 2 })
+      snapshot({ type: 'bot', bot: { id: 'a', rev: 125, deleted: true } })
+      drop()
+    } else {
+      reads[0]?.reply({
+        hostId: result === 'different host' ? 'other' : 'host',
+        bot: result === 'present' ? { id: 'a', rev: 135 } : null,
+      })
+    }
+    await nextTurn()
+    if (result === 'reconnect') {
+      assert.equal(store.bots.has('a'), true, 'the abandoned stream cannot remove the bot')
+      assert.deepEqual(requests, [0, 100, 125], 'the deletion is already behind the new cursor')
+      assert.deepEqual(reads.map(({ body }) => body), [{ botId: 'a' }, { botId: 'a' }])
+      reads[1]!.reply({ hostId: 'host', bot: null })
+      await nextTurn()
+    }
+    const deleted = result === 'absent' || result === 'reconnect' || result === 'legacy complete'
+    assert.equal(store.bots.has('a'), !deleted)
+    assert.equal(store.selection, deleted ? null : 'a')
+    assert.equal(store.allEntries('a').length, deleted ? 0 : 1)
+    assert.deepEqual(reads[0]?.body, { botId: 'a' })
+    if (deleted) {
+      current({ type: 'bot', bot: { id: 'a', rev: 124 } })
+      assert.equal(store.bots.has('a'), false, 'a buffered older bot cannot resurrect it')
+    }
+  })
+}
+
 test('a queued working snapshot still allows the preceding live reply to notify once', async (t) => {
   const { store, connect, update } = storeWithStream(t)
   await connect(100, 1)

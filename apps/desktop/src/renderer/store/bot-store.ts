@@ -65,7 +65,6 @@ export const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '👀', '✅']
 /** How many older pages opening a task's card loads to find it, like the iPhone. */
 const CARD_PAGES = 5
 const CARD_REPLAY_TIMEOUT = 20_000
-const BOT_SNAPSHOT_TIMEOUT = 10_000
 const HISTORY_PAGE_SIZE = 100
 
 const oldestLoadedSeq = (chat: Entry[]) => chat.find((e) => e.seq > 0 && e.seq !== Number.MAX_SAFE_INTEGER)?.seq
@@ -1287,7 +1286,7 @@ export class BotStore extends BotSync {
       if (!current || !hostId) throw new Error(trNow('Try again'))
       if (method === 'updateBot') {
         revBeforeRead = this.bots.get(receipt.id)?.rev
-        snapshot = await this.readBotSnapshot(current, hostId, receipt.id)
+        snapshot = (await this.readBotSnapshot(current, hostId, receipt.id)) ?? undefined
         if (!snapshot) throw new Error(trNow('Try again'))
       } else {
         const head = await current.call<Pick<Hello, 'hostId' | 'rev'>>('hello')
@@ -1311,39 +1310,6 @@ export class BotStore extends BotSync {
       throw new Error(trNow('Try again'))
     }
     return saved
-  }
-
-  private async readBotSnapshot(client: HostClient, hostId: string, botId: string) {
-    try {
-      const res = await client.call<{ hostId: string; bot: Bot | null }>('getBot', { botId }, BOT_SNAPSHOT_TIMEOUT)
-      return res.hostId === hostId && res.bot?.id === botId ? normalizeBot(res.bot) : undefined
-    } catch (error) {
-      if (!(error instanceof HostError) || error.message !== 'unknown method') throw error
-    }
-    let close: (() => void) | undefined
-    let timeout: ReturnType<typeof setTimeout> | undefined
-    try {
-      return await new Promise<Bot | undefined>((resolve, reject) => {
-        let started = false
-        let remaining: number | null = null
-        timeout = setTimeout(() => resolve(undefined), BOT_SNAPSHOT_TIMEOUT)
-        close = client.events(0, 'desktop', (event) => {
-          if (event.type === 'hello') {
-            if (event.hostId !== hostId || event.catchUp === 0) return resolve(undefined)
-            started = true
-            remaining = event.catchUp
-            return
-          }
-          if (!started) return
-          if (event.type === 'bot' && event.bot.id === botId) return resolve(event.bot)
-          if (event.type === 'resync' || (event.type === 'botDeleted' && event.id === botId)) return resolve(undefined)
-          if (remaining !== null && --remaining === 0) resolve(undefined)
-        }, (error) => error ? reject(error) : resolve(undefined))
-      })
-    } finally {
-      clearTimeout(timeout)
-      close?.()
-    }
   }
 
   /** Shows the agent list a call answered with. */
