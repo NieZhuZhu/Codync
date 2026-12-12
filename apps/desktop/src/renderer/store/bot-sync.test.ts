@@ -3796,6 +3796,52 @@ test('the Island advances to the room after a direct reply fades and ignores a r
   assert.equal(island.notice, null)
 })
 
+for (const wait of ['just before expiry', 'at expiry', 'long after expiry'] as const) {
+  test(`a room error does not restart a queued reply's lifetime: ${wait}`, async (t) => {
+    const oldWindow = globalThis.window
+    let publish!: (summary: IslandSummary) => void
+    const noop = () => {}
+    Object.assign(globalThis, { window: { addEventListener: noop, codync: {
+      speech: { available: false },
+      island: {
+        onSummary: (receive: typeof publish) => { publish = receive },
+        onScreen: noop, onHover: noop, onKey: noop, onVoiceKey: noop, setShape: noop,
+        state: async () => ({ screen: { notch: null }, summary: { bots: [], permissions: [], usage: [] } }),
+      },
+    } } })
+    t.after(() => { globalThis.window = oldWindow })
+    const { IslandModel } = await import('../views/island/island-model.ts')
+    const { FINISHED_MS } = await import('@shared/island')
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+    const island = new IslandModel()
+    island.start()
+    await nextTurn()
+    const roomRef = 'c/room'
+    const member = { ref: 'c/member', name: 'Member', shape: 'blob', color: 'blue', status: 'idle', chat: 'idle',
+      backend: 'Custom', detail: '', folder: '', steps: [], error: null }
+    const summary = (bot: IslandSummary['bots'][number]) =>
+      publish({ bots: [bot], roomRefs: [roomRef], permissions: [], usage: [] })
+    summary(member)
+    const batch = { ...member, completions: [{ id: 'reply', rev: 11, text: 'Direct' }],
+      roomFailures: [{ id: 'error', rev: 12, roomRef, text: 'Room' }] }
+    summary(batch)
+
+    if (wait === 'long after expiry') t.mock.timers.tick(20 * FINISHED_MS)
+    else t.mock.timers.tick(FINISHED_MS - (wait === 'just before expiry' ? 200 : 0))
+    assert.equal(island.notice?.text, 'Room', 'the error still needs explicit dismissal')
+    island.dismissNotice()
+    if (wait === 'just before expiry') {
+      assert.equal(island.notice?.text, 'Direct')
+      t.mock.timers.tick(199)
+      assert.equal(island.mode, 'finished')
+      t.mock.timers.tick(1)
+    }
+    assert.equal(island.notice, null, 'the reply is gone at its original deadline')
+    summary(batch)
+    assert.equal(island.mode, 'hidden', 'the same summary cannot revive a reply')
+  })
+}
+
 test('a live reply appears once when the next turn starts between island summaries', async (t) => {
   Object.assign(globalThis, {
     window: { addEventListener: () => {}, codync: { speech: { available: false }, island: { setShape: () => {} } } },

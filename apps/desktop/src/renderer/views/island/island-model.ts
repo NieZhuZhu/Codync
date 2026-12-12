@@ -19,6 +19,8 @@ export const PINNED_LEAVE_MS = 10_000
 /** Set once the voice input shortcut has been used; until then the message field shows how. */
 const voiceShortcutUsed = pref('islandVoiceShortcutUsed', false)
 
+type QueuedNotice = { notice: IslandNotice; expiresAt?: number }
+
 /** The island window's state: the chat window's summary, the pointer, the header's tab and what was put off. */
 export class IslandModel extends Observable {
   summary: IslandSummary = { bots: [], permissions: [], usage: [] }
@@ -42,7 +44,7 @@ export class IslandModel extends Observable {
   private pinned = false
   private hovering = false
   private deferred = new Set<string>()
-  private pendingNotices: IslandNotice[] = []
+  private pendingNotices: QueuedNotice[] = []
   private turnStates: Map<string, BotTurnState> | null = null
   private hoverTimer: ReturnType<typeof setTimeout> | undefined
   private noticeTimer: ReturnType<typeof setTimeout> | undefined
@@ -203,7 +205,7 @@ export class IslandModel extends Observable {
   }
 
   dismissNotice() {
-    this.update(() => this.showNotice(this.pendingNotices.shift() ?? null))
+    this.update(() => this.showNextNotice())
   }
 
   private available(notice: IslandNotice) {
@@ -263,13 +265,15 @@ export class IslandModel extends Observable {
       this.summary = summary
       // Answered and expired cards leave the put-off set.
       for (const id of this.deferred) if (!summary.permissions.some((p) => p.entryId === id)) this.deferred.delete(id)
-      const incoming = changes.reverse().filter((notice) => this.available(notice))
+      const expiresAt = Date.now() + FINISHED_MS
+      const incoming: QueuedNotice[] = changes.reverse().filter((notice) => this.available(notice))
+        .map((notice) => ({ notice, expiresAt: notice.kind === 'finished' ? expiresAt : undefined }))
       const stillAvailable = (notice: IslandNotice) => !fromReset(notice.ref) && this.available(notice)
       const active = this.notice && stillAvailable(this.notice) ? this.notice : null
-      const pending = this.pendingNotices.filter(stillAvailable)
-      if (incoming.length && active?.roomRef) pending.unshift(active)
+      const pending = this.pendingNotices.filter(({ notice }) => stillAvailable(notice))
+      if (incoming.length && active?.roomRef) pending.unshift({ notice: active })
       this.pendingNotices = [...incoming, ...pending]
-      if (incoming.length || !active) this.showNotice(this.pendingNotices.shift() ?? null)
+      if (incoming.length || !active) this.showNextNotice()
       if (before && !reset.size) this.reportStaleAwayPreview(before)
     })
   }
@@ -289,11 +293,13 @@ export class IslandModel extends Observable {
     }
   }
 
-  /** Done fades after a moment; failed stays until dismissed. */
-  private showNotice(notice: IslandNotice | null) {
+  private showNextNotice() {
     clearTimeout(this.noticeTimer)
-    this.notice = notice
-    if (notice?.kind === 'finished') this.noticeTimer = setTimeout(() => this.dismissNotice(), FINISHED_MS)
+    const now = Date.now()
+    let next = this.pendingNotices.shift()
+    while (next?.expiresAt !== undefined && next.expiresAt <= now) next = this.pendingNotices.shift()
+    this.notice = next?.notice ?? null
+    if (next?.expiresAt !== undefined) this.noticeTimer = setTimeout(() => this.dismissNotice(), next.expiresAt - now)
   }
 
   private hover(inside: boolean) {
