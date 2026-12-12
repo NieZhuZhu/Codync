@@ -173,6 +173,29 @@ async fn a_stale_choice_cannot_answer_a_replacement_and_partial_text_is_feedback
 }
 
 #[tokio::test]
+async fn a_typed_reply_does_not_start_work_from_a_rewound_card() {
+    let hub = hub();
+    let (thread, card) = plan_with_start_card(&hub);
+    let mut owner = hub.store.bot("b1").unwrap().unwrap().config;
+    owner.max_threads = Some(0);
+    hub.store.save_bot(&owner).unwrap();
+    let card = hub.store.entry(&card).unwrap();
+    hub.rewind_entries(&thread.id, card.seq).unwrap();
+    let task = plan_task(&hub.store, "b1", "p1").unwrap();
+    assert_eq!(task.start_card.as_deref(), Some(card.id.as_str()));
+    assert!(open_start_card(&hub.store, &task).is_none());
+    let mut actor = hub.attach_bot_for_test(&thread.id);
+
+    let sent = super::super::thread::message(&hub, "b1", "p1", Some(&thread.id), "1", &[], "rewound").unwrap();
+
+    assert!(plan_task(&hub.store, "b1", "p1").unwrap().started.is_empty(), "a hidden card must not start work");
+    assert!(matches!(actor.try_recv().unwrap(), Cmd::Send { entry_id, .. } if sent["entry"]["id"] == entry_id));
+    let hidden = hub.store.entry(&card.id).unwrap();
+    assert_eq!(hidden.data["removed"], true);
+    assert_eq!(hidden.data["status"], "pending");
+}
+
+#[tokio::test]
 async fn plan_feedback_closes_its_start_card_before_actor_handoff() {
     let hub = hub();
     let (thread, old) = plan_with_start_card(&hub);

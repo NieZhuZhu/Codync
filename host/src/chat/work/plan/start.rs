@@ -268,8 +268,9 @@ pub(in crate::chat::work) struct TypedChoice {
 
 impl TypedChoice {
     pub(in crate::chat::work) fn apply(self, hub: &Arc<Hub>, bot: &str, task_id: &str) {
-        if let Some(card) = pending(hub, &self.card)
-            && let Some(task) = super::plan_task(&hub.store, bot, task_id)
+        if let Some(task) = super::plan_task(&hub.store, bot, task_id)
+            && let Some(card) = super::open_start_card(&hub.store, &task)
+            && card.id == self.card
             && task.thread.as_deref() == Some(card.bot_id.as_str())
             && let Err(error) = answer_start(hub, bot, &task, &card, &self.choice)
         {
@@ -293,11 +294,7 @@ pub(in crate::chat::work) fn save_reply(
     if task.start_card.as_deref() != Some(card) {
         return save(data);
     }
-    let Some(mut card) = hub
-        .store
-        .read_entry(card)?
-        .filter(|c| c.bot_id == thread.id && decision::Status::of(&c.data) == Some(decision::Status::Pending))
-    else {
+    let Some(mut card) = hub.store.read_entry(card)?.filter(|c| c.bot_id == thread.id && c.waits_on_user()) else {
         return save(data);
     };
     let text = data["text"].as_str().unwrap_or_default();
