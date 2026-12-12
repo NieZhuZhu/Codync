@@ -213,7 +213,7 @@ async fn a_task_starts_from_its_brief_alone_and_its_report_comes_back_as_a_turn(
     assert!(text.contains("Find why the redirect drops the path"));
     let words = "<user_words when=\"asked\">\nADD Fix the login|Find why the redirect drops the path\n</user_words>";
     assert!(text.contains(words), "{text}");
-    assert!(text.contains("<bot-profile>") && text.contains("You are doing one task"), "its own instructions: {text}");
+    assert!(text.contains("<bot_profile>") && text.contains("You are doing one task"), "its own instructions: {text}");
     assert!(!text.contains("Title: Mika") && !text.contains("add_task"), "nothing of the chat's: {text}");
     assert_eq!(
         servers_of(&host, &bot, thread_prompt),
@@ -609,7 +609,7 @@ async fn a_thread_hears_nothing_of_the_chat_it_was_handed_out_in() {
     host.reply(&bot, "ADD Update the docs|Rewrite the install steps").await;
     assert_eq!(reply(&host, &bot, "Relayed:").await, "Relayed: Report Update the docs: briefed; no chat");
     let text = task_prompts(&host, &bot, "Update the docs")[0]["text"].as_str().unwrap().to_owned();
-    assert!(text.contains("<bot-profile>"), "a new session gets its instructions");
+    assert!(text.contains("<bot_profile>"), "a new session gets its instructions");
     assert!(!text.contains("blue theme"), "but not what the chat said: {text}");
 }
 
@@ -771,7 +771,7 @@ async fn a_follow_up_set_while_a_task_works_is_set_and_says_its_report_comes_by_
     assert_eq!(host.call("routines", json!({"botId": bot})).await["followUps"].as_array().unwrap().len(), 2);
 }
 
-/// Unlimited (`maxThreads: null`) is kept as null and starts every task at once; back at six, the next one waits.
+/// Unlimited (`maxThreads: null`, the default) is kept as null and starts every task at once; at six, the next one waits.
 #[tokio::test]
 async fn a_bot_with_no_ceiling_starts_every_task_at_once() {
     let host = Host::start().await;
@@ -793,10 +793,10 @@ async fn a_bot_with_no_ceiling_starts_every_task_at_once() {
 #[tokio::test]
 async fn tasks_wait_their_turn_in_order_and_one_moved_first_starts_first() {
     let host = Host::start().await;
-    for agents in [0, 7] {
+    for agents in [0, 100] {
         let bot = host.fixture_bot("Odd", "work_agent.py", "").await;
         let refused = host.refused("updateBot", json!({"id": bot, "maxThreads": agents})).await;
-        assert_eq!(refused, "maxThreads is 1 to 6, or null for no limit");
+        assert_eq!(refused, "maxThreads is 1 to 99, or null for no limit");
     }
     let bot = bot_with(&host, 1).await;
     host.reply(&bot, "ADD One|HOLD:one").await;
@@ -2114,10 +2114,15 @@ async fn a_thread_moves_past_a_signed_out_agent_asks_in_the_chat_and_its_next_ag
     let texts: Vec<&str> = moved.iter().filter_map(|e| e["data"]["text"].as_str()).collect();
     assert!(texts.contains(&"Kimi Code is signed out. Codex carried on."), "{texts:?}");
     assert!(texts.contains(&"Asked in the chat to sign in to Kimi Code."), "{texts:?}");
-    // The next agent is told the thread's own work, nothing of the chat.
+    // The next agent is told the thread's own work, nothing of the chat. The thread's prompt is the one with its brief:
+    // the chat's own turn for the report may reach the same agent too, and its handoff rightly holds the chat.
     let log = host.log(&bot, "standin.jsonl");
-    let prompt = log.iter().rfind(|r| r["method"] == "session/prompt").unwrap()["params"]["prompt"][0]["text"].clone();
-    let prompt = prompt.as_str().unwrap();
+    let prompts: Vec<&str> = log
+        .iter()
+        .filter(|r| r["method"] == "session/prompt")
+        .filter_map(|r| r["params"]["prompt"][0]["text"].as_str())
+        .collect();
+    let prompt = prompts.iter().find(|t| t.contains("<task_brief ")).unwrap_or_else(|| panic!("{prompts:?}"));
     assert!(!prompt.contains("blue theme"), "{prompt}");
 }
 
@@ -3233,12 +3238,12 @@ async fn a_claude_task_keeps_its_announced_skills_across_session_loads() {
     let system = opening["system"].as_str().unwrap();
     let assert_task_context = |text: &str| {
         for absent in
-            ["Agent profile:", "<agent_profile_update>", "Title: Mika", description, "<memory_update>", memory]
+            ["<agent_profile>", "<agent_profile_update>", "Title: Mika", description, "<memory_update>", memory]
         {
             assert!(!text.contains(absent), "{absent} in the task context: {text}");
         }
     };
-    assert!(system.starts_with("You are doing one task"), "{system}");
+    assert!(system.starts_with("<codync_instructions>\n# Your task\n\nYou are doing one task"), "{system}");
     assert_task_context(system);
     assert!(!system.contains("Skills you can use"), "{system}");
     ended(&opening["pid"]).await;
@@ -3413,11 +3418,11 @@ async fn a_first_message_agent_retries_compacted_instructions_after_a_failed_pro
             .map(|message| prompts.iter().find(|p| p["text"].as_str().unwrap().contains(message)).unwrap());
         assert_eq!(failed["session"], retried["session"]);
         assert_eq!(failed["session"], after["session"]);
-        let copies = [failed, retried, after].map(|p| p["text"].as_str().unwrap().matches("<bot-profile>").count());
+        let copies = [failed, retried, after].map(|p| p["text"].as_str().unwrap().matches("<bot_profile>").count());
         let expected = if handed_out { "Continue following the user's original brief." } else { "Title: Mika" };
         for prompt in [failed, retried] {
             let text = prompt["text"].as_str().unwrap();
-            if text.contains("<bot-profile>") {
+            if text.contains("<bot_profile>") {
                 assert!(text.contains("Your context was summarized.") && text.contains(expected), "{text}");
             }
         }
@@ -3451,12 +3456,12 @@ async fn a_first_message_task_retries_its_opening_after_a_cancelled_prompt() {
         assert_eq!(prompt["session"], session);
         prompt["text"].as_str().unwrap()
     });
-    let counts = texts.map(|text| text.matches("<bot-profile>").count());
+    let counts = texts.map(|text| text.matches("<bot_profile>").count());
     eprintln!("FirstMessage task {session}: opening counts {counts:?}");
     assert_eq!(counts, [1, 1, 0]);
-    let opening = texts[0].split_once("</bot-profile>").unwrap().0;
+    let opening = texts[0].split_once("</bot_profile>").unwrap().0;
     assert!(opening.contains("away from the chat where it was handed out"));
-    assert_eq!(texts[1].split_once("</bot-profile>").unwrap().0, opening);
+    assert_eq!(texts[1].split_once("</bot_profile>").unwrap().0, opening);
 }
 
 #[tokio::test]
@@ -3762,14 +3767,14 @@ async fn a_first_message_agent_recovers_an_opening_lost_before_compaction() {
         let rounds: &[Value; 3] = prompts[usize::from(compacted)..].try_into().unwrap();
         let copies = rounds.each_ref().map(|p| {
             assert_eq!(p["session"], session);
-            p["text"].as_str().unwrap().matches("<bot-profile>").count()
+            p["text"].as_str().unwrap().matches("<bot_profile>").count()
         });
         let profile = |p: &Value| {
             p["text"]
                 .as_str()
                 .unwrap()
-                .split_once("<bot-profile>")
-                .and_then(|(_, text)| text.split_once("</bot-profile>").map(|(opening, _)| opening.to_owned()))
+                .split_once("<bot_profile>")
+                .and_then(|(_, text)| text.split_once("</bot_profile>").map(|(opening, _)| opening.to_owned()))
         };
         eprintln!("FirstMessage {session} compacted={compacted} opening counts {copies:?}");
         assert_eq!(copies, if compacted { [1, 1, 0] } else { [0, 0, 0] });
@@ -4450,9 +4455,9 @@ async fn compacted_task_skills_on_reopen(mode: &str, skill: CompactedSkill) {
         let loads = loads();
         assert_eq!(loads.len(), load_count);
         let expected = if mode.starts_with("standard") && !enabled && load_count > 1 {
-            let (head, skills) = applied.split_once("\n\nSkills you can use when they fit the request:\n").unwrap();
-            let (_, tail) = skills.split_once("\n\n").unwrap();
-            format!("{head}\n\n{tail}")
+            let (head, skills) = applied.split_once("\n\n<bot_skills>\n").unwrap();
+            let (_, tail) = skills.split_once("\n</bot_skills>").unwrap();
+            format!("{head}{tail}")
         } else {
             applied.to_owned()
         };

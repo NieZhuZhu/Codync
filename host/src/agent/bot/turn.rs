@@ -10,7 +10,7 @@ use crate::chat::context::{self, Missing, Snapshot};
 use crate::chat::memory;
 use crate::chat::work::{self, Failure, Outcome, Source};
 use crate::hub::BotStatus;
-use crate::prompt::{NoteKind, note};
+use crate::prompt::{Element, NoteKind, Tag, note};
 use crate::remote::push::{self, AlertKind};
 use crate::store::{BotConfig, EntryKind, Lane, now_ms};
 use anyhow::{Result, anyhow};
@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-/// Leads a `<bot-profile>` sent again after a compaction, so the agent drops an older copy it may still hold.
+/// Leads a `<bot_profile>` sent again after a compaction, so the agent drops an older copy it may still hold.
 const PROFILE_AGAIN: &str = "Your context was summarized. This is your profile and memory again; it replaces any earlier bot profile in this conversation.";
 const TASK_AGAIN: &str = "Your context was summarized. Codync's task framing and skill list below replace their earlier versions. Continue following the user's original brief.";
 
@@ -98,8 +98,11 @@ impl Actor {
             if resend || snapshot.announced != previously_announced {
                 self.announce = Some((snapshot.clone(), snapshot.announced.clone()));
             }
-            let intro = if snapshot.unprompted { String::new() } else { format!("{intro}\n\n") };
-            prompt = format!("<bot-profile>\n{intro}{}\n</bot-profile>\n\n{prompt}", snapshot.system);
+            let mut profile = Element::new(Tag::BotProfile);
+            if !snapshot.unprompted {
+                profile = profile.ours(intro);
+            }
+            prompt = format!("{}\n\n{prompt}", profile.rendered(&snapshot.system));
         }
         self.turn_reminders = missing.len();
         if !missing.is_empty() {

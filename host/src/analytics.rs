@@ -34,7 +34,7 @@ pub use event::Event;
 pub use lifecycle::{
     DiscoveryStage, KV_STARTED, KeeperState, PairedAccount, PathStage, SleepOutcome, Via, cloud_keeper_checked,
     cloud_sleep_asked, device_paired, discovery_failed, handshake_failed, host_started, join_from_phone_answered,
-    login_path_checked, phone_connected, push_trimmed, remote_screen_finished,
+    login_path_checked, login_typed, phone_connected, push_trimmed, remote_screen_finished,
 };
 pub use link_failure::LinkFailure;
 pub use observe::{answered, failed, observe_call};
@@ -116,6 +116,9 @@ pub enum ApprovalsStage {
     /// A bot's stored mode was an agent's that its new agent lacks, and it was rewritten to the stand-in it runs in, so
     /// every client shows the mode in effect.
     StandIn,
+    /// A session taken over from the last host came without its modes (a host older than the fix that keeps them),
+    /// so the bot's mode was asked for as it is rather than refused.
+    Unread,
 }
 
 /// Reports a bot's mode that didn't reach one of its sessions; never a name or the error's text.
@@ -125,6 +128,7 @@ pub fn approvals_sync_failed(hub: &Hub, stage: ApprovalsStage) {
         ApprovalsStage::Save => "save",
         ApprovalsStage::Switch => "switch",
         ApprovalsStage::StandIn => "stand_in",
+        ApprovalsStage::Unread => "unread",
     };
     capture(hub, Event::ApprovalsSyncFailed, Map::from_iter([("stage".into(), stage.into())]));
 }

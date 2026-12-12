@@ -56,10 +56,10 @@ fn assert_skill_revocation_on_reopens(
     assert_eq!(opening["pid"], initial["pid"]);
     assert_eq!(reopens.len(), replies.len());
     let system = opening["system"].as_str().unwrap();
-    let (before, skills_and_after) = system.split_once("\n\nSkills you can use when they fit the request:\n").unwrap();
-    let (skills, after) = skills_and_after.split_once("\n\n").unwrap();
+    let (before, skills_and_after) = system.split_once("\n\n<bot_skills>\n").unwrap();
+    let (skills, after) = skills_and_after.split_once("\n</bot_skills>").unwrap();
     assert!(skills.contains(SKILL));
-    let expected = format!("{before}\n\n{after}");
+    let expected = format!("{before}{after}");
     for (event, reply) in reopens.iter().zip(replies) {
         assert_eq!(event["method"], method);
         assert_eq!(&reply["session"], session);
@@ -400,7 +400,7 @@ async fn a_retried_first_prompt_revokes_a_skill_from_its_frozen_opening() {
     })
     .await;
     let rejected = prompt(&host, &bot, first).await;
-    let (frozen, _) = text(&rejected).split_once("</bot-profile>").unwrap();
+    let (frozen, _) = text(&rejected).split_once("</bot_profile>").unwrap();
     assert!(frozen.contains(SKILL), "{rejected}");
     disable_skills(&host, &bot).await;
 
@@ -408,7 +408,7 @@ async fn a_retried_first_prompt_revokes_a_skill_from_its_frozen_opening() {
     host.reply(&bot, retry).await;
     let retried = prompt(&host, &bot, retry).await;
     assert_eq!(retried["session"], rejected["session"]);
-    let (opening, rest) = text(&retried).split_once("</bot-profile>").unwrap();
+    let (opening, rest) = text(&retried).split_once("</bot_profile>").unwrap();
     assert_eq!(opening, frozen, "compaction did not rewrite the opening");
     assert!(rest.contains("<agent_profile_update>") && rest.contains("\nSkills: none.\n"), "{rest}");
     host.reply(&bot, "continue without the revoked skill").await;
@@ -433,7 +433,7 @@ async fn a_first_message_chat_clears_its_last_skill_after_compaction() {
     let refreshed = prompt(&host, &bot, resume).await;
     assert_eq!(refreshed["session"], opening["session"]);
     assert!(text(&refreshed).contains("Your context was summarized"));
-    let (frozen, update) = text(&refreshed).split_once("</bot-profile>").unwrap();
+    let (frozen, update) = text(&refreshed).split_once("</bot_profile>").unwrap();
     assert!(frozen.contains(SKILL), "the saved opening still lists the skill");
     assert_eq!(update.lines().filter(|line| *line == "Skills: none.").count(), 1);
 
@@ -531,7 +531,7 @@ async fn a_compacted_task_gets_a_skill_reenabled_after_its_opening_was_rendered(
     assert_eq!(resumed["session"], session);
     let pending: i64 = db.query_row("SELECT count(*) FROM fixture_skill_reenable", [], |r| r.get(0)).unwrap();
     assert_eq!(pending, 0, "the skill was reenabled when the frozen snapshot recorded compaction");
-    let (opening, rest) = text(&resumed).split_once("</bot-profile>").unwrap();
+    let (opening, rest) = text(&resumed).split_once("</bot_profile>").unwrap();
     assert!(opening.contains("Your context was summarized") && !opening.contains(SKILL), "{opening}");
     assert!(rest.contains("<skills_update>") && rest.contains(SKILL), "missing refreshed skill list: {rest}");
 }
@@ -571,8 +571,11 @@ async fn revoke_skill_after_unanswered_reopen(options: &str, method: &str) {
     let frozen = snapshot();
     let frozen_skills = frozen["systemIdentity"]["skills_brief"].as_str().unwrap();
     assert!(frozen_skills.contains("- A: Old steps."));
-    let (before_skills, after_skills) =
-        frozen["system"].as_str().unwrap().split_once(&format!("\n\n{frozen_skills}")).unwrap();
+    let (before_skills, after_skills) = frozen["system"]
+        .as_str()
+        .unwrap()
+        .split_once(&format!("\n\n<bot_skills>\n{frozen_skills}\n</bot_skills>"))
+        .unwrap();
 
     disable_skills(&host, &bot).await;
     assert_eq!(tell(&host, &bot, &done, "withdraw A").await["reopened"], true);
@@ -595,7 +598,8 @@ async fn revoke_skill_after_unanswered_reopen(options: &str, method: &str) {
     let system = delivered["system"].as_str().unwrap();
     assert_eq!(delivered["activeSystem"], system, "the agent saved this opening before it replied");
     let wire_skills = system.strip_prefix(before_skills).unwrap().strip_suffix(after_skills).unwrap();
-    let [heading, entry]: [&str; 2] = wire_skills.trim().lines().collect::<Vec<_>>().try_into().unwrap();
+    let wire_skills = wire_skills.strip_prefix("\n\n<bot_skills>\n").unwrap().strip_suffix("\n</bot_skills>").unwrap();
+    let [heading, entry]: [&str; 2] = wire_skills.lines().collect::<Vec<_>>().try_into().unwrap();
     assert_eq!(heading, frozen_skills.lines().next().unwrap());
     assert!(entry.starts_with(SKILL), "{entry}");
     assert!(!thread_prompts(&host, &bot).iter().any(|p| text(p).contains("try to use B")));

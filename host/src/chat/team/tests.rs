@@ -222,6 +222,7 @@ async fn message_roundtrip_wakes_the_sender_and_keeps_user_messages_separate() {
         assert_eq!(link.data["text"], "BLOCK review these changes");
         assert_eq!(link.data["conversation"]["id"], f.conversation(&receipt).as_str());
         assert_eq!(link.data["conversation"]["name"], other);
+        assert_eq!(link.data["conversation"]["incoming"], other == "a", "only the asked bot's");
     }
     // The conversation holds the request, then b's answer: its last words there, shown once.
     let conversation = f.conversation(&receipt);
@@ -351,6 +352,48 @@ async fn stopping_the_conversation_cancels_its_requests_and_tells_the_sender() {
     let later = f.message("new work after Stop").unwrap();
     f.until(|| f.ended(&later, "completed")).await;
     assert_eq!(f.prompts().len(), 2);
+    f.shutdown().await;
+}
+
+/// A Stop that lands while the recipient takes a request up still finds it: the request ends cancelled, `begin` hands
+/// its turn nothing to run and the sender's place comes back once.
+#[tokio::test]
+async fn a_request_stopped_while_it_starts_never_runs() {
+    let f = Fixture::new();
+    let running = f.message("BLOCK running work").unwrap();
+    f.until(|| f.prompts().len() == 1).await;
+    let waiting = f.message("must never run").unwrap();
+    let id = waiting["requestId"].as_str().unwrap();
+    let (starting, asked) = f.hub.team.mark_started(id).expect("still open");
+    f.stop(&waiting);
+    assert!(f.hub.team.taken_up(id, starting, asked).is_none(), "begin hands its turn nothing to run");
+    assert!(f.hub.team.begin(id).is_none());
+    f.until(|| f.hub.team.0.locked().messages == 0).await;
+    assert!(f.ended(&running, "cancelled"));
+    assert!(f.ended(&waiting, "cancelled"));
+    f.until(|| f.idle("b")).await;
+    assert!(f.prompts().iter().all(|p| !p.contains("must never run")));
+    f.shutdown().await;
+}
+
+/// A link whose update started before a Stop (the recipient taking the request up) shows the request's status as it
+/// is when written, not the older one it started with.
+#[tokio::test]
+async fn a_link_shows_the_requests_status_when_written() {
+    let f = Fixture::new();
+    let running = f.message("BLOCK running work").unwrap();
+    f.until(|| f.prompts().len() == 1).await;
+    f.stop(&running);
+    f.until(|| f.ended(&running, "cancelled")).await;
+    let link = f.links(&running)[0].id.clone();
+    f.hub
+        .edit_entry(&link, |e| {
+            e.data["conversation"]["status"] = json!("sent");
+            Ok(true)
+        })
+        .unwrap();
+    conversation::show_status(&f.hub, &f.request(&running).id, &[link]);
+    assert!(f.ended(&running, "cancelled"));
     f.shutdown().await;
 }
 

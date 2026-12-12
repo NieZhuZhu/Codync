@@ -19,7 +19,7 @@ import {
 import { normalizePullRequest, type PullRequest } from '@shared/pull-request'
 import type { CallLine } from '@shared/calls'
 import { localEntryId } from '@shared/threads'
-import { pendingCards, type ThreadModel, type ThreadOptions, type ThreadSetup } from '@shared/work'
+import { OLD_MAX_THREADS, type ThreadModel, type ThreadOptions, type ThreadSetup } from '@shared/work'
 import { normalizePlanText, type PlanText } from '@shared/plans'
 import type { Login } from '@shared/fallbacks'
 import type { HostClient } from '../client/host-client'
@@ -325,6 +325,11 @@ export class BotStore extends BotSync {
   /** A bot's threads at once may be Unlimited here (`maxThreads` null). */
   get unlimitedThreads() {
     return this.hello?.unlimitedThreads === true
+  }
+
+  /** The most a bot's threads at once may be set to here. */
+  get maxThreadsLimit() {
+    return this.hello?.maxThreadsLimit ?? OLD_MAX_THREADS
   }
 
   /** Bots have shared folders here, linked into each new worktree of a project. */
@@ -1025,17 +1030,21 @@ export class BotStore extends BotSync {
     }
   }
 
-  async loadOlder(botId: string) {
+  /** The page of entries before the loaded ones; whether it brought any (false when there was none to ask for or it
+   * failed). */
+  async loadOlder(botId: string): Promise<boolean> {
     // Held while everything is fetched again, like `canLoadOlder`.
-    if (!this.client || this.refetched || this.historyComplete.has(botId)) return
+    if (!this.client || this.refetched || this.historyComplete.has(botId)) return false
     const first = this.allEntries(botId).find((e) => e.seq > 0 && e.seq !== Number.MAX_SAFE_INTEGER)?.seq ?? Number.MAX_SAFE_INTEGER
     try {
       const older = await this.client.history(botId, first, 100)
       if (older.length < 100) this.historyComplete.add(botId)
       for (const e of older) this.upsert(e)
       this.changed()
+      return older.length > 0
     } catch (error) {
       console.warn('history failed', error)
+      return false
     }
   }
 
@@ -1048,13 +1057,16 @@ export class BotStore extends BotSync {
     return answer && normalizePullRequest(answer.pr)
   }
 
-  /** The card waiting in the bot's chat for task `taskId` (`pendingCards`: the one its row reads), older pages loaded
+  /** The card waiting in the bot's chat for task `taskId` (the one its host names, `work[].card`), older pages loaded
    * until it is there (`CARD_PAGES` at most). */
   async cardOf(botId: string, taskId: string): Promise<Entry | undefined> {
-    let found = pendingCards(this.allEntries(botId)).get(taskId)
+    const id = this.bots.get(botId)?.work.find((t) => t.id === taskId)?.card?.id
+    if (!id) return undefined
+    const find = () => this.allEntries(botId).find((e) => e.id === id)
+    let found = find()
     for (let page = 0; !found && page < CARD_PAGES && this.canLoadOlder(botId); page++) {
       await this.loadOlder(botId)
-      found = pendingCards(this.allEntries(botId)).get(taskId)
+      found = find()
     }
     return found
   }
