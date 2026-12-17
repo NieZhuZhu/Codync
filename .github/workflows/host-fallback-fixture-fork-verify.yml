@@ -1,8 +1,8 @@
-name: Host fallback on current Codync dev
+name: Host fallback fixture eligibility
 
 on:
   push:
-    branches: [verify/codync-606-host-fallback-current-dec18]
+    branches: [verify/codync-606-plan-fixture-eligibility-dec18]
 
 permissions:
   contents: read

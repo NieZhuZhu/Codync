@@ -4101,8 +4101,20 @@ async fn queued_plan_messages_after_restart(stale: bool) {
 #[cfg(unix)]
 async fn plan_feedback_after_failed_write(fallback_starts: bool) {
     let Some(PlanDelivery { host, bot, scratch }) = plan_delivery("no-load break-prompt-write").await else { return };
-    host.call("updateBot", json!({"id": bot, "fallbacks": [{"backend": "codex", "command": relay_agent("standin")}]}))
+    let standin = relay_agent("standin");
+    let probe = host
+        .call("createBot", json!({
+            "name": "Original fixture eligibility",
+            "backend": "codex",
+            "command": standin,
+            "cwd": scratch.project,
+            "connectors": [],
+            "notify": false,
+        }))
         .await;
+    let probe_id = probe["bot"]["id"].as_str().expect("created eligibility fixture");
+    eprintln!("original fixture availability: {:?}", plan_unavailable(&host, probe_id).await);
+    host.call("updateBot", json!({"id": bot, "fallbacks": [{"backend": "claude", "command": standin}]})).await;
     let title = "Login PLAN:save PLAN:propose PLAN:wait PAUSE:oldplan";
     host.call("send", json!({"botId": bot, "text": format!("/plan {title}"), "clientNonce": "open"})).await;
     let task = wait_for_row(&host, &bot, title, |row| row["startCard"] == true).await;
