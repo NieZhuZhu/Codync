@@ -4124,10 +4124,37 @@ async fn plan_feedback_after_failed_write(fallback_starts: bool) {
     std::fs::write(scratch.project.join("release-oldplan"), "").expect("finish the opening plan turn");
 
     let requests = || logged(&scratch.logs, "standin.jsonl");
-    wait("the fallback's blocked initialize request", async || {
-        requests().iter().any(|r| r["method"] == "initialize").then_some(())
+    let started = tokio::time::timeout(std::time::Duration::from_secs(28), async {
+        loop {
+            if requests().iter().any(|r| r["method"] == "initialize") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     })
     .await;
+    if started.is_err() {
+        let entries = transcript(&host, &bot, &task).await;
+        let states: Vec<_> = entries
+            .iter()
+            .map(|row| {
+                json!({
+                    "kind": row["kind"],
+                    "status": row["data"]["status"],
+                    "feedback": row["data"]["clientNonce"] == "feedback",
+                    "plan_feedback_sending": row["data"]["planFeedbackSending"],
+                    "text_bytes": row["data"]["text"].as_str().map(str::len),
+                })
+            })
+            .collect();
+        panic!(
+            "fallback initialize missing; sent feedback bytes: {}; pipe trace: {:?}; turn states: {:?}; stand-in methods: {:?}",
+            feedback.len(),
+            logged(&scratch.logs, "stdin.jsonl"),
+            states,
+            requests().iter().map(|row| row["method"].clone()).collect::<Vec<_>>(),
+        );
+    }
     let retry = host.call("send", send.clone()).await;
     assert_eq!(retry["entry"]["id"], first["entry"]["id"]);
     assert_eq!(retry["entry"]["data"]["status"], "failed", "the fallback hasn't written a prompt yet");

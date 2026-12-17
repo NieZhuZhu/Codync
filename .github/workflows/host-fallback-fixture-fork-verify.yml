@@ -1,0 +1,42 @@
+name: Host fallback fixture diagnostic
+
+on:
+  push:
+    branches: [verify/codync-606-host-fallback-trace-dec18]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: host
+          shared-key: host-test
+          save-if: false
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457
+        with:
+          tool: cargo-nextest
+      - name: Observe both fallback outcomes
+        env:
+          RUST_LOG: "info,codync_host::agent::bot=debug,codync_agent::acp=debug"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/host-fallback-fixed.log"
+          node ../tools/temp-home.mjs cargo nextest run -p codync-host --profile ci \
+            -E 'binary(work_e2e) & test(plan_feedback_fallback_)' \
+            --test-threads=1 --retries 0 --success-output final 2>&1 | tee "$log"
+          grep -F '2 tests run: 2 passed' "$log"
+          if grep -F 'skipped: no plan mode' "$log"; then exit 1; fi

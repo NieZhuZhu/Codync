@@ -712,10 +712,12 @@ def break_next_prompt_write(request):
     capacity = fcntl.fcntl(fd, get_pipe_size)
     log("stdin.jsonl", {"capacity": capacity})
     prompt(request)
+    log("stdin.jsonl", {"opening_turn_finished": True})
     buffered = array("i", [0])
     while True:
         fcntl.ioctl(fd, termios.FIONREAD, buffered)
         if buffered[0] > 0:
+            log("stdin.jsonl", {"feedback_bytes_waiting": buffered[0]})
             sys.exit(0)
         time.sleep(0.01)
 
