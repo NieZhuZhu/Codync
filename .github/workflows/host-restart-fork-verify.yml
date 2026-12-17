@@ -1,0 +1,41 @@
+name: Codync Host restart verification
+
+on:
+  push:
+    branches: [verify/codync-606-host-restart-dec18]
+
+permissions:
+  contents: read
+
+jobs:
+  restart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    defaults:
+      run:
+        shell: bash
+        working-directory: host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Verify the three restart regressions
+        run: |
+          set -eo pipefail
+          for case in \
+            a_thread_hears_at_host_start_that_its_queued_message_never_arrived \
+            restart_reopens_a_plan_before_its_earlier_queued_message \
+            a_queued_message_with_no_chat_to_run_in_fails_at_host_start
+          do
+            log="$RUNNER_TEMP/$case.log"
+            node ../tools/temp-home.mjs cargo test --locked --bin codync-host "$case" | tee "$log"
+            grep -E "^test .+::$case \.\.\. ok$" "$log"
+          done
