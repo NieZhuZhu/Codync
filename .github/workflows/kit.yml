@@ -1,28 +1,16 @@
-name: iOS Kit
+name: iOS report cache fork verification
 
-# The iPhone app's Swift package (apps/ios/Kit): models, client, stores and screens. On every release pull request
-# (dev into main), whatever it changed, where tools/pr-gate.py requires it, and every night on dev: a change developed
-# on a Mac runs these on its own simulator (docs/guides/test-stack.md#minimal-e2e-by-the-computers-os), so pull
-# requests into dev don't wait for a macOS runner. A schedule only runs once this file is on `main`.
 on:
-  pull_request:
-    branches: [main]
-  schedule:
-    - cron: "0 21 * * *" # 05:00 in Taiwan, with ios-e2e.yml
-  workflow_dispatch:
-
-# A newer push to the same PR supersedes the run in progress; the nightly run always finishes.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  push:
+    branches: [verify/codync-606-ios-reports-dec18]
 
 permissions:
   contents: read
 
 jobs:
   test:
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: macos-26-intel
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: apps/ios/Kit
@@ -46,9 +34,18 @@ jobs:
           # Wait for SpringBoard before UIKit tests start, and use this ready device
           # instead of booting parallel test simulators on the shared runner.
           xcrun simctl bootstatus "$DEVICE" -b
-          # A test that fails is run again, up to twice: a timing hiccup on a busy runner no longer fails
-          # the whole run (the result bundle still records the retries).
-          xcodebuild test -scheme CodyncKit-Package -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/CodyncKit.xcresult" -retry-tests-on-failure -test-iterations 3 -quiet
+          xcodebuild test -scheme CodyncKit-Package -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -only-testing:CodyncUITests -resultBundlePath "$RUNNER_TEMP/CodyncKit.xcresult" -quiet
+      - name: Verify the iPhone report cache regressions
+        run: |
+          bundle="$RUNNER_TEMP/CodyncKit.xcresult"
+          xcrun xcresulttool get test-results summary --path "$bundle"
+          xcrun xcresulttool get test-results tests --path "$bundle" | jq -e '
+            [.. | objects | select((.result? // "") | ascii_downcase == "passed")
+              | (.nodeIdentifier? // .name? // "")]
+            | {staleShare: any(.[]; contains("aNewerHistoryCardCannotShareCachedHTMLEvenOnTheSameStream")),
+               restored: any(.[]; contains("aFreshReadCanConfirmARestoredArtifactDespiteNewerHistory")),
+               newerHint: any(.[]; contains("anArtifactReadCannotClearAHistoryHintThatArrivedDuringTheRead"))}
+            | if .staleShare and .restored and .newerHint then . else error("missing a passed report cache regression") end'
       - name: Report test failures
         if: failure()
         run: |
