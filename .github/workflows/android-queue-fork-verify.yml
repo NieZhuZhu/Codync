@@ -1,0 +1,89 @@
+name: Android combined draft recovery fork verification
+
+on:
+  push:
+    branches: [verify/codync-606-android-drafts-dec18]
+
+permissions:
+  contents: read
+
+jobs:
+  queued-removal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          cache-provider: basic
+          cache-read-only: true
+      - run: install -D "$GITHUB_WORKSPACE/.github/gradle/maven-central-mirror.init.gradle" ~/.gradle/init.d/maven-central-mirror.init.gradle
+      - name: Build the app and run saved edit unit tests
+        working-directory: apps/android
+        run: ../../tools/ci-gradle.sh :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests com.codync.android.RecalledThreadOutboxTest
+      - name: Set up the test emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          for attempt in 1 2 3; do
+            (yes 2>/dev/null || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator "system-images;android-36;google_apis;x86_64" >/dev/null && exit 0
+            [ "$attempt" -lt 3 ] && sleep 60
+          done
+          exit 1
+      - name: Verify Android draft recovery, queue confirmation and moved recalls
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          cores: 4
+          ram-size: 3072M
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -no-snapshot-save -camera-back none -camera-front none
+          script: |
+            adb logcat > "$RUNNER_TEMP/logcat.txt" 2>&1 &
+            tools/ci-android-no-error-dialog.sh
+            adb install -r -g apps/android/app/build/outputs/apk/debug/app-debug.apk
+            adb install -r -g apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            timeout 150s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp.txt"
+            timeout 150s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope.txt"
+            timeout 150s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aMissingEditAttachmentRestoresOnlyTheReadableDraftAfterExactFailure" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aMissingEditAttachmentRestoresOnlyTheReadableDraftAfterExactFailure.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/aMissingEditAttachmentRestoresOnlyTheReadableDraftAfterExactFailure.txt"
+            timeout 150s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aMissingEditAttachmentKeepsTheHoldOnUncertainHistoryButDeliveryConsumesIt" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aMissingEditAttachmentKeepsTheHoldOnUncertainHistoryButDeliveryConsumesIt.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/aMissingEditAttachmentKeepsTheHoldOnUncertainHistoryButDeliveryConsumesIt.txt"
+            timeout 150s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aMovedQueuedEditKeepsOnlyConfirmedRepliesOutsideTheComposer" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aMovedQueuedEditKeepsOnlyConfirmedRepliesOutsideTheComposer.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/aMovedQueuedEditKeepsOnlyConfirmedRepliesOutsideTheComposer.txt"
+            timeout 150s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aFreshQueuedEditUsesOnlyGuardedWrites" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aFreshQueuedEditUsesOnlyGuardedWrites.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/aFreshQueuedEditUsesOnlyGuardedWrites.txt"
+            timeout 150s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aConfirmedQueuedSendKeepsItsRecalledDraftOnlyOnTheSameMirror" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aConfirmedQueuedSendKeepsItsRecalledDraftOnlyOnTheSameMirror.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/aConfirmedQueuedSendKeepsItsRecalledDraftOnlyOnTheSameMirror.txt"
+            timeout 150s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#sharingAMovedEditReadsTheOriginalUploadAndRejectsAnInvalidatedScope" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/sharingAMovedEditReadsTheOriginalUploadAndRejectsAnInvalidatedScope.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/sharingAMovedEditReadsTheOriginalUploadAndRejectsAnInvalidatedScope.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: android-attachment-recovery-result
+          path: |
+            ${{ runner.temp }}/logcat.txt
+            ${{ runner.temp }}/aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp.txt
+            ${{ runner.temp }}/exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope.txt
+            ${{ runner.temp }}/aMissingEditAttachmentRestoresOnlyTheReadableDraftAfterExactFailure.txt
+            ${{ runner.temp }}/aMissingEditAttachmentKeepsTheHoldOnUncertainHistoryButDeliveryConsumesIt.txt
+            ${{ runner.temp }}/aMovedQueuedEditKeepsOnlyConfirmedRepliesOutsideTheComposer.txt
+            ${{ runner.temp }}/aFreshQueuedEditUsesOnlyGuardedWrites.txt
+            ${{ runner.temp }}/aConfirmedQueuedSendKeepsItsRecalledDraftOnlyOnTheSameMirror.txt
+            ${{ runner.temp }}/sharingAMovedEditReadsTheOriginalUploadAndRejectsAnInvalidatedScope.txt
+          retention-days: 7
