@@ -56,11 +56,10 @@ jobs:
             tools/ci-android-no-error-dialog.sh
             adb install -r -g apps/android/app/build/outputs/apk/debug/app-debug.apk
             adb install -r -g apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            for method in aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope; do
-              result="$RUNNER_TEMP/$method.txt"
-              adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#$method" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$result"
-              grep -qE '^OK \(1 test\)' "$result" || exit 1
-            done
+            adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp.txt"
+            adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope.txt"
+            grep -qE '^OK \(1 test\)' "$RUNNER_TEMP/exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: failure()
         with:
