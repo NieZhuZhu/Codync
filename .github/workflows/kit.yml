@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 45
     defaults:
       run:
