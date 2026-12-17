@@ -2,7 +2,7 @@ name: Android combined draft recovery fork verification
 
 on:
   push:
-    branches: [verify/codync-606-android-drafts-dec18]
+    branches: [verify/codync-606-android-drafts-retry-dec18]
 
 permissions:
   contents: read
