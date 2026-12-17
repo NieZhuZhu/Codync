@@ -1,0 +1,88 @@
+name: Desktop queued removal fork verification
+
+on:
+  push:
+    branches: [verify/codync-606-desktop-queue-dec18]
+
+permissions:
+  contents: read
+
+jobs:
+  queue-reconnect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install Rust
+        working-directory: host
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: host
+          shared-key: desktop-e2e-host
+          save-if: false
+      - name: Build the matching host
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: tools/ci-desktop-host.sh
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci || npm ci
+      - name: Start desktop with a test display
+        working-directory: apps/desktop
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          Xvfb :99 -screen 0 1920x1080x24 > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+          export DISPLAY=:99
+          export CODYNC_HOST_BIN="$GITHUB_WORKSPACE/apps/desktop/build/native/codync-host"
+          npm run dev -- --sandbox --cdp > "$RUNNER_TEMP/sandbox.log" 2>&1 &
+          for attempt in $(seq 1 90); do
+            cdp=$(grep -o 'DevTools protocol *127.0.0.1:[0-9]*' "$RUNNER_TEMP/sandbox.log" | grep -o '[0-9]*$' || true)
+            if [ -n "$cdp" ] && curl -sf "http://127.0.0.1:$cdp/json/version" > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/sandbox.log"
+          exit 1
+      - name: Verify queued removal and approval across reconnect
+        working-directory: apps/desktop
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/queue-playwright.json
+        run: |
+          npm run e2e -- thread-card-reconnect.spec.ts --retries=0 --reporter=list,json
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs'
+          const report = JSON.parse(fs.readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, 'utf8'))
+          const specs = (suites = []) => suites.flatMap(suite => [...(suite.specs ?? []), ...specs(suite.suites)])
+          const results = specs(report.suites)
+          const expected = [
+            'a mounted needs-you thread finds its older approval after reconnecting',
+            'a queued thread message disappears after its removal is confirmed on reconnect',
+          ]
+          for (const title of expected) {
+            const matches = results.filter(spec => spec.title === title)
+            if (matches.length !== 1 || matches[0].tests.length !== 1 ||
+                matches[0].tests[0].results.at(-1)?.status !== 'passed') {
+              throw new Error('Missing a passing Playwright result: ' + title)
+            }
+            console.log('Verified: ' + title)
+          }
+          NODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: desktop-queue-reconnect-result
+          path: |
+            ${{ runner.temp }}/xvfb.log
+            ${{ runner.temp }}/sandbox.log
+            ${{ runner.temp }}/queue-playwright.json
+            apps/desktop/test-results
+          retention-days: 7
