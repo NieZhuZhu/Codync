@@ -4147,6 +4147,20 @@ async fn plan_feedback_after_failed_write(fallback_starts: bool) {
                 })
             })
             .collect();
+        let last_notice =
+            entries.iter().rev().find(|row| row["kind"] == "notice").and_then(|row| row["data"]["text"].as_str());
+        let log = std::fs::read_to_string(host.home.join("host.log")).unwrap_or_default();
+        let relevant: Vec<_> = log
+            .lines()
+            .rev()
+            .filter(|line| {
+                ["agent failed to start", "fallback", "Broken pipe", "agent stderr", "child stderr", "stderr="]
+                    .into_iter()
+                    .any(|marker| line.contains(marker))
+            })
+            .take(16)
+            .collect();
+        eprintln!("last synthetic notice: {last_notice:?}; relevant Host messages: {relevant:?}");
         panic!(
             "fallback initialize missing; sent feedback bytes: {}; pipe trace: {:?}; turn states: {:?}; stand-in methods: {:?}",
             feedback.len(),

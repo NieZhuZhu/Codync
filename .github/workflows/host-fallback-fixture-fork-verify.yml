@@ -1,8 +1,8 @@
-name: Host fallback fixture diagnostic
+name: Host fallback startup diagnostic
 
 on:
   push:
-    branches: [verify/codync-606-host-fallback-trace-dec18]
+    branches: [verify/codync-606-host-fallback-start-trace-dec18]
 
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
           tool: cargo-nextest
       - name: Observe both fallback outcomes
         env:
-          RUST_LOG: "info,codync_host::agent::bot=debug,codync_agent::acp=debug"
+          RUST_LOG: "info,agent=debug,codync_host::agent::bot=debug,codync_agent::acp=debug"
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/host-fallback-fixed.log"
