@@ -707,7 +707,7 @@ def break_next_prompt_write(request):
     import fcntl
     import termios
 
-    # Bubblewrap's supervisors keep stdin open; exit with the oversized next write still blocked.
+    # The next prompt exceeds this pipe's capacity, so leave as soon as it starts to arrive.
     get_pipe_size = getattr(fcntl, "F_GETPIPE_SZ", 1032)  # Linux exposes this on older Python too.
     capacity = fcntl.fcntl(fd, get_pipe_size)
     log("stdin.jsonl", {"capacity": capacity})
@@ -715,7 +715,7 @@ def break_next_prompt_write(request):
     buffered = array("i", [0])
     while True:
         fcntl.ioctl(fd, termios.FIONREAD, buffered)
-        if buffered[0] == capacity:
+        if buffered[0] > 0:
             sys.exit(0)
         time.sleep(0.01)
 
