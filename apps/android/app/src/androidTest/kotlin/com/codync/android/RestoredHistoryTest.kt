@@ -397,6 +397,38 @@ class RestoredHistoryTest {
         }
     }
 
+    @Test fun aFullDraftBookRefusesThreadEditBeforeChangingTheHostQueue() = withStore(query = { page() }, head = 310, chatOpen = false) {
+        val thread = "thread-1"
+        val task = WorkTask("task-1", "Fix login", WorkStatus.Working, thread = thread, talk = true)
+        val key = threadDraftKey(BOT, task.id)
+        val original = row(31, rev = 309).copy(botId = thread, data = body("status" to "queued", "text" to "Original"))
+        val drafts = List(63) { ComposerDraft("other-$it", "Other draft $it") } + ComposerDraft(key, "Keep typing")
+        drafts.forEach { updateDraft(it) }
+        draftWriter?.join()
+        applyMirrorBatch(listOf(MirrorEvent.BotChanged(Bot(BOT, "Bot", rev = 308, work = listOf(task)))))
+        watchThread(thread)
+        mutableState.update { it.copy(threadEntries = mapOf(thread to emptyList())) }
+
+        withHistoryStream(310, 0) {
+            val sync = requireNotNull(state.first { it.threadRetrySync() != null }.threadRetrySync())
+            receiveThreads(listOf(MirrorEvent.ThreadEntryChanged(thread, original)))
+            var writes = 0
+            val link = ThreadDraftLink(sync, { true }) { _, _, payload ->
+                payload()
+                writes++
+                buildJsonObject { put("text", "Original"); put("attachments", JsonArray(emptyList())) }
+            }
+            assertTrue(recallQueued(original, key, BOT, task.id, acceptedLink = { link }))
+            actions[queuedKey(original)]?.join()
+            assertEquals(0, writes)
+            assertEquals("Too many drafts. Send or clear an older draft first.", state.value.error)
+            assertEquals(listOf(original), state.value.threadEntries[thread])
+            assertNull(state.value.lastRecall)
+            assertEquals(drafts.associateBy { it.botId }, state.value.drafts)
+            assertEquals(drafts.toSet(), withContext(Dispatchers.IO) { requireNotNull(draftBook).read().toSet() })
+        }
+    }
+
     private enum class MovedEditReply { OtherClient, LocalSend, AwaitingReplacement, Refused, Malformed, Restored, Replaced }
 
     @Test fun aMovedQueuedEditKeepsOnlyConfirmedRepliesOutsideTheComposer() {
