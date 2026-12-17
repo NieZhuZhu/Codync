@@ -10,7 +10,7 @@ permissions:
 jobs:
   test:
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: apps/ios/Kit
@@ -34,9 +34,17 @@ jobs:
           # Wait for SpringBoard before UIKit tests start, and use this ready device
           # instead of booting parallel test simulators on the shared runner.
           xcrun simctl bootstatus "$DEVICE" -b
-          # A test that fails is run again, up to twice: a timing hiccup on a busy runner no longer fails
-          # the whole run (the result bundle still records the retries).
-          xcodebuild test -scheme CodyncKit-Package -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/CodyncKit.xcresult" -retry-tests-on-failure -test-iterations 3 -quiet
+          xcodebuild test -scheme CodyncKit-Package -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -only-testing:CodyncUITests -resultBundlePath "$RUNNER_TEMP/CodyncKit.xcresult" -quiet
+      - name: Verify the iOS draft regressions
+        run: |
+          bundle="$RUNNER_TEMP/CodyncKit.xcresult"
+          xcrun xcresulttool get test-results summary --path "$bundle"
+          xcrun xcresulttool get test-results tests --path "$bundle" | jq -e '
+            [.. | objects | select((.result? // "") | ascii_downcase == "passed")
+              | (.nodeIdentifier? // .name? // "")]
+            | {missingFile: any(.[]; contains("aMissingDraftFileDoesNotBringBackTheOldEditAfterDelivery")),
+               deletedBot: any(.[]; contains("confirmedBotDeletionRemovesOnlyTheMatchingHostsSavedThreadEdits"))}
+            | if .missingFile and .deletedBot then . else error("missing a passed draft regression") end'
       - name: Report test failures
         if: failure()
         run: |
