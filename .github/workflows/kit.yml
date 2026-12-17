@@ -35,7 +35,7 @@ jobs:
           # instead of booting parallel test simulators on the shared runner.
           xcrun simctl bootstatus "$DEVICE" -b
           xcodebuild test -scheme CodyncKit-Package -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -only-testing:CodyncUITests -resultBundlePath "$RUNNER_TEMP/CodyncKit.xcresult" -quiet
-      - name: Verify the iOS draft regressions
+      - name: Verify the iOS draft and queue regressions
         run: |
           bundle="$RUNNER_TEMP/CodyncKit.xcresult"
           xcrun xcresulttool get test-results summary --path "$bundle"
@@ -43,8 +43,10 @@ jobs:
             [.. | objects | select((.result? // "") | ascii_downcase == "passed")
               | (.nodeIdentifier? // .name? // "")]
             | {missingFile: any(.[]; contains("aMissingDraftFileDoesNotBringBackTheOldEditAfterDelivery")),
-               deletedBot: any(.[]; contains("confirmedBotDeletionRemovesOnlyTheMatchingHostsSavedThreadEdits"))}
-            | if .missingFile and .deletedBot then . else error("missing a passed draft regression") end'
+               deletedBot: any(.[]; contains("confirmedBotDeletionRemovesOnlyTheMatchingHostsSavedThreadEdits")),
+               queuedRemoval: any(.[]; contains("aWaitingMessageInAThreadIsSentNowOrTakenBackByItsTask")),
+               removalReconnect: any(.[]; contains("reconnectChecksOnlyTheMessageAskedToBeRemoved"))}
+            | if .missingFile and .deletedBot and .queuedRemoval and .removalReconnect then . else error("missing a passed draft or queue regression") end'
       - name: Report test failures
         if: failure()
         run: |
