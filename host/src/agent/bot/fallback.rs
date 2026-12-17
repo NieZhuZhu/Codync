@@ -591,11 +591,21 @@ impl Actor {
     /// The turn failed with `error`: when it may move on and another agent can take it, starts it again there.
     /// Whether the turn is handled (running again, or its failure reported).
     pub(super) async fn fall_back(&mut self, error: &anyhow::Error, done_tx: &mpsc::UnboundedSender<Done>) -> bool {
+        eprintln!(
+            "fallback fixture gate: stop={} timeout={} compacting={} turn={} preset_steps={}",
+            self.stop_requested,
+            self.routine_timed_out,
+            self.compacting.is_some(),
+            self.turn.is_some(),
+            fallback::steps(&self.base)
+        );
         if self.stop_requested || self.routine_timed_out || self.compacting.is_some() || self.turn.is_none() {
             return false;
         }
         let reason = fallback::reason::of(error);
-        if self.went_offline(reason).await {
+        let offline = self.went_offline(reason).await;
+        eprintln!("fallback fixture classification: reason={reason:?} offline={offline} attempt={}", self.relay.attempt.is_some());
+        if offline {
             return false;
         }
         let Some(mut reason) = reason else { return false };
@@ -625,7 +635,9 @@ impl Actor {
             self.relay.tried.push(passed);
             self.keep_turn();
             let failed = start_error.as_ref().unwrap_or(error);
-            let Some(next) = self.next_step(now) else {
+            let next = self.next_step(now);
+            eprintln!("fallback fixture candidate: step={next:?} had_start_error={}", start_error.is_some());
+            let Some(next) = next else {
                 self.relay.exhausted = true;
                 // No agent answers the turn's messages: they go out again once the first one left signed out is
                 // signed in (the last agent's own card holds them only when there is none, `held_for_sign_in`).
@@ -674,7 +686,9 @@ impl Actor {
                     return true;
                 }
                 Err(e) => {
-                    let Some(r) = fallback::reason::of(&e) else {
+                    let retry_reason = fallback::reason::of(&e);
+                    eprintln!("fallback fixture retry: reason={retry_reason:?}");
+                    let Some(r) = retry_reason else {
                         self.start_failed(&e);
                         return true;
                     };
