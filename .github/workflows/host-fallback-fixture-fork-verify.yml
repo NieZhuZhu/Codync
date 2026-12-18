@@ -1,0 +1,35 @@
+name: Codync Host work E2E fork verification
+
+on:
+  push:
+    branches: [verify/codync-606-host-prove-suite-dec18]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: host
+          shared-key: host-test
+          save-if: false
+      - name: Run the full Work E2E test group
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/host-work-e2e.log"
+          node ../tools/temp-home.mjs cargo test --locked -p codync-host --test work_e2e -- --nocapture 2>&1 | tee "$log"
+          grep -F '113 passed; 0 failed; 0 ignored' "$log"
+          if grep -F 'skipped: no plan mode' "$log"; then exit 1; fi
