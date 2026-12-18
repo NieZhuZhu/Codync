@@ -1,0 +1,85 @@
+name: Desktop report card entry identity verification
+
+on:
+  push:
+    branches: [verify/codync-606-desktop-card-identity-dec18]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-review:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install the pinned Rust toolchain
+        working-directory: host
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: host
+          shared-key: desktop-e2e-host
+          save-if: false
+      - name: Build the sandbox Host
+        run: tools/ci-desktop-host.sh
+      - name: Install Desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci || npm ci
+      - name: Start the isolated Desktop app
+        working-directory: apps/desktop
+        run: |
+          export CODYNC_HOST_BIN="$GITHUB_WORKSPACE/apps/desktop/build/native/codync-host"
+          test -x "$CODYNC_HOST_BIN"
+          npm run dev -- --sandbox --cdp > "$RUNNER_TEMP/sandbox.log" 2>&1 &
+          for _ in $(seq 1 150); do
+            cdp=$(grep -o 'DevTools protocol *127.0.0.1:[0-9]*' "$RUNNER_TEMP/sandbox.log" | grep -o '[0-9]*$' || true)
+            if [ -n "$cdp" ] && curl -sf "http://127.0.0.1:$cdp/json/version" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/sandbox.log"
+          exit 1
+      - name: Verify artifact update, restored previews and Island on Electron
+        working-directory: apps/desktop
+        env:
+          CODYNC_HOST_BIN: ${{ github.workspace }}/apps/desktop/build/native/codync-host
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/desktop-review.json
+        run: |
+          npm run e2e -- artifact-remembered.spec.ts artifact-quiet-update.spec.ts island-notices.spec.ts --reporter=list,json
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { basename } from 'node:path'
+          const report = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, 'utf8'))
+          const passed = new Map()
+          const visit = (suite) => {
+            for (const spec of suite.specs ?? []) {
+              if (spec.tests.some((test) => test.expectedStatus === 'passed' && test.results.some((result) => result.status === 'passed'))) {
+                const file = basename(spec.file)
+                passed.set(file, (passed.get(file) ?? 0) + 1)
+              }
+            }
+            for (const nested of suite.suites ?? []) visit(nested)
+          }
+          for (const suite of report.suites) visit(suite)
+          for (const file of ['artifact-remembered.spec.ts', 'artifact-quiet-update.spec.ts', 'island-notices.spec.ts']) {
+            if (!passed.get(file)) throw Error(`No passing case ran in ${file}`)
+          }
+          console.log(Object.fromEntries(passed))
+          JS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: desktop-review-diagnostics
+          path: |
+            ${{ runner.temp }}/sandbox.log
+            ${{ runner.temp }}/desktop-review.json
+          retention-days: 7
