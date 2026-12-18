@@ -1,0 +1,34 @@
+name: Windows reopen guard verification
+on:
+  push:
+    branches: [verify/codync-591-windows-reopen-advice-dec18]
+permissions:
+  contents: read
+jobs:
+  windows-reopen:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: host
+          shared-key: host-test
+          save-if: false
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457
+        with:
+          tool: cargo-nextest
+      - name: Check the Windows Host and test targets
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Verify guarded reopening through the native Windows Host
+        run: node ../tools/temp-home.mjs cargo nextest run --locked --profile ci --test session_reopen_e2e -E 'test(=a_failed_load_keeps_background_work_when_the_session_cannot_close)'
