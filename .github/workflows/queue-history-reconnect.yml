@@ -1,0 +1,46 @@
+name: Verify reconnect history reads
+
+on:
+  push:
+    branches: [verify/606-history-window-revision-dec18]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+
+      run:
+        shell: bash
+        working-directory: host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: host
+          shared-key: host-test
+          save-if: false
+      - name: Run the reconnect event and thread tests
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/reconnect.log"
+          node ../tools/temp-home.mjs cargo test --locked -p codync-host --bin codync-host -- \
+            tui::app::events::tests::a_thread_remove_repairs_only_its_exact_queued_row_after_reconnect \
+            tui::manage::threads:: 2>&1 | tee "$log"
+          grep -F 'a_thread_remove_repairs_only_its_exact_queued_row_after_reconnect ... ok' "$log"
+          grep -F 'test result: ok.' "$log"
+      - name: Lint host tests on Linux
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked -p codync-host --bin codync-host --tests -- -D warnings
