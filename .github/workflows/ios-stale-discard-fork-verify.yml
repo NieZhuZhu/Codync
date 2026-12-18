@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   ios-late-recall:
-    runs-on: macos-26-intel
+    runs-on: macos-latest
     timeout-minutes: 65
     defaults:
       run:
