@@ -47,7 +47,8 @@ internal fun AppStore.removeMissingThreadEditFile(key: String, name: String?) {
 
 internal fun AppStore.updateDraft(draft: ComposerDraft, slot: DraftBook.RecallSlot? = null) {
     val book = draftBook ?: return
-    val drafts = if (draft.shouldKeepRecord) state.value.drafts + (draft.botId to draft) else state.value.drafts - draft.botId
+    val empty = draft.text.isEmpty() && draft.files.isEmpty() && draft.missingThreadEditFiles.isEmpty()
+    val drafts = if (empty) state.value.drafts - draft.botId else state.value.drafts + (draft.botId to draft)
     book.validateUpdate(drafts.values, using = slot)
     if (slot != null) book.releaseRecall(slot)
     mutableState.update { it.copy(drafts = drafts) }
