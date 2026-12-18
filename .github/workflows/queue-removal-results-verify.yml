@@ -1,0 +1,185 @@
+name: Confirm delayed queue removals after reconnecting
+on:
+  push:
+    branches: [verify/codync-606-removal-results-dec18]
+permissions:
+  contents: read
+jobs:
+  ios-reconnect:
+    runs-on: macos-latest
+    timeout-minutes: 65
+    defaults:
+      run:
+        working-directory: apps/ios/Kit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint the app's UI rules (apps/ios/.swiftlint.yml)
+        working-directory: apps/ios
+        run: |
+          command -v swiftlint >/dev/null || brew install swiftlint
+          swiftlint lint --strict --quiet
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: latest-stable
+      - name: Verify queue recovery on an iPhone simulator
+        run: |
+          set -eu
+          DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [^(]+\(([0-9A-F-]{36})\)' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$DEVICE" -b
+          bundle="$RUNNER_TEMP/QueueReconnect.xcresult"
+          xcodebuild test -scheme CodyncKit-Package -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/CodyncKitBuild" -resultBundlePath "$bundle" '-only-testing:CodyncUITests/reconnectChecksOnlyTheMessageAskedToBeRemoved(_:)' -quiet
+          xcrun xcresulttool get test-results summary --path "$bundle"
+          xcrun xcresulttool get test-results tests --path "$bundle" | jq -e '
+            any(.. | objects; ((.nodeIdentifier? // .name? // "") | contains("reconnectChecksOnlyTheMessageAskedToBeRemoved")) and ((.result? // "") | ascii_downcase == "passed"))
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: ios-queue-recovery-results
+          path: |
+            ${{ runner.temp }}/QueueReconnect.xcresult
+          retention-days: 7
+  android-reconnect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          cache-provider: basic
+          cache-read-only: true
+      - run: install -D "$GITHUB_WORKSPACE/.github/gradle/maven-central-mirror.init.gradle" ~/.gradle/init.d/maven-central-mirror.init.gradle
+      - name: Build the app and run history and draft unit tests
+        working-directory: apps/android
+        run: ../../tools/ci-gradle.sh :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests com.codync.android.RecalledThreadOutboxTest --tests com.codync.android.HistoryPagingTest --tests com.codync.android.ResidencyTest --tests com.codync.android.ThreadChatItemsTest
+      - name: Set up the test emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          for attempt in 1 2 3; do
+            (yes 2>/dev/null || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator "system-images;android-36;google_apis;x86_64" >/dev/null && exit 0
+            [ "$attempt" -lt 3 ] && sleep 60
+          done
+          exit 1
+      - name: Verify queue recovery on Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          cores: 4
+          ram-size: 3072M
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -no-snapshot-save -camera-back none -camera-front none
+          script: |
+            adb logcat > "$RUNNER_TEMP/logcat.txt" 2>&1 &
+            tools/ci-android-no-error-dialog.sh
+            adb install -r -g apps/android/app/build/outputs/apk/debug/app-debug.apk
+            adb install -r -g apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            timeout 180s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aQueuedRemovalSurvivesAnEarlyLookupUntilALaterStreamConfirmsAbsence" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aQueuedRemovalSurvivesAnEarlyLookupUntilALaterStreamConfirmsAbsence.txt"
+            grep -qF "OK (1 test)" "$RUNNER_TEMP/aQueuedRemovalSurvivesAnEarlyLookupUntilALaterStreamConfirmsAbsence.txt"
+            timeout 180s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp.txt"
+            grep -qF "OK (1 test)" "$RUNNER_TEMP/aMissedRemovalClearsOnlyTheExactlyConfirmedQueueRowAfterCatchUp.txt"
+            timeout 180s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope.txt"
+            grep -qF "OK (1 test)" "$RUNNER_TEMP/exactRemovalChecksKeepSentRowsAndCannotApplyOutsideTheirScope.txt"
+            timeout 180s adb shell am instrument -w -e class "com.codync.android.RestoredHistoryTest#aFailedQueueLookupDoesNotFailTheLoadedTranscriptAndCanBeRetriedOnRefresh" com.pokai.Codync.android.dev.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/aFailedQueueLookupDoesNotFailTheLoadedTranscriptAndCanBeRetriedOnRefresh.txt"
+            grep -qF "OK (1 test)" "$RUNNER_TEMP/aFailedQueueLookupDoesNotFailTheLoadedTranscriptAndCanBeRetriedOnRefresh.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: android-queue-recovery-results
+          path: |
+            ${{ runner.temp }}/logcat.txt
+            ${{ runner.temp }}/*.txt
+          retention-days: 7
+  desktop-reconnect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install Rust
+        working-directory: host
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: host
+          shared-key: desktop-e2e-host
+          save-if: false
+      - name: Build the matching host
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: tools/ci-desktop-host.sh
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci || npm ci
+      - name: Start desktop with a test display
+        working-directory: apps/desktop
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          Xvfb :99 -screen 0 1920x1080x24 > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+          export DISPLAY=:99
+          export CODYNC_HOST_BIN="$GITHUB_WORKSPACE/apps/desktop/build/native/codync-host"
+          npm run dev -- --sandbox --cdp > "$RUNNER_TEMP/sandbox.log" 2>&1 &
+          for attempt in $(seq 1 90); do
+            cdp=$(grep -o 'DevTools protocol *127.0.0.1:[0-9]*' "$RUNNER_TEMP/sandbox.log" | grep -o '[0-9]*$' || true)
+            if [ -n "$cdp" ] && curl -sf "http://127.0.0.1:$cdp/json/version" > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/sandbox.log"
+          exit 1
+      - name: Verify queued removal and approval across reconnect
+        working-directory: apps/desktop
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/queue-playwright.json
+        run: |
+          npm run e2e -- thread-card-reconnect.spec.ts --retries=0 --reporter=list,json
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs'
+          const report = JSON.parse(fs.readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, 'utf8'))
+          const specs = (suites = []) => suites.flatMap(suite => [...(suite.specs ?? []), ...specs(suite.suites)])
+          const results = specs(report.suites)
+          const expected = [
+            'a mounted needs-you thread finds its older approval after reconnecting',
+            'a queued thread message disappears after its removal is confirmed on reconnect',
+          ]
+          for (const title of expected) {
+            const matches = results.filter(spec => spec.title === title)
+            if (matches.length !== 1 || matches[0].tests.length !== 1 ||
+                matches[0].tests[0].results.at(-1)?.status !== 'passed') {
+              throw new Error('Missing a passing Playwright result: ' + title)
+            }
+            console.log('Verified: ' + title)
+          }
+          NODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: desktop-queue-reconnect-result
+          path: |
+            ${{ runner.temp }}/xvfb.log
+            ${{ runner.temp }}/sandbox.log
+            ${{ runner.temp }}/queue-playwright.json
+            apps/desktop/test-results
+          retention-days: 7
