@@ -1,0 +1,37 @@
+name: Check failed reopen replies
+
+on:
+  push:
+    branches: [verify/codync-591-two-ready-replies-dec18]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: host
+          shared-key: host-test
+          save-if: false
+      - name: Check guarded and unguarded cleanup, task reports and session adoption
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/reopen-replies.log"
+          node ../tools/temp-home.mjs cargo test --locked -p codync-host --bin codync-host -- \
+            agent::bot::lifecycle::tests:: agent::bot::background_tasks:: agent::bot::adopt:: agent::bot::session::tests:: \
+            2>&1 | tee "$log"
+          grep -F 'failed_reopen_cleanup_saves_two_ready_replies_and_reports_only_the_first ... ok' "$log"
+          grep -F 'test result: ok.' "$log"
