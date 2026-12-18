@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 3
+          fetch-depth: 8
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
@@ -31,7 +31,9 @@ jobs:
       - run: install -D "$GITHUB_WORKSPACE/.github/gradle/maven-central-mirror.init.gradle" ~/.gradle/init.d/maven-central-mirror.init.gradle
       - name: Add the regression to the published Android sources
         run: |
-          git restore --source=5f457a86739074ad7448adcbbc5dbc2121b9fba1 --worktree -- apps/android
+          base=5f457a86739074ad7448adcbbc5dbc2121b9fba1
+          git cat-file -e "$base^{tree}" || git fetch --no-tags --depth=1 origin "$base"
+          git restore --source="$base" --worktree -- apps/android
           python3 - <<'PROBE'
           from pathlib import Path
           path = Path("apps/android/app/src/androidTest/kotlin/com/codync/android/RestoredHistoryTest.kt")
