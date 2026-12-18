@@ -1,0 +1,77 @@
+name: iPhone queued edit discard verification
+on:
+  push:
+    branches: [verify/codync-606-ios-stale-discard-dec18]
+permissions:
+  contents: read
+jobs:
+  ios-late-recall:
+    runs-on: macos-26-intel
+    timeout-minutes: 65
+    defaults:
+      run:
+        working-directory: apps/ios/Kit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
+        with:
+          xcode-version: latest-stable
+      - name: Lint the app's UI rules
+        working-directory: apps/ios
+        run: |
+          command -v swiftlint >/dev/null || brew install swiftlint
+          swiftlint lint --strict --quiet
+      - name: Verify stale Delete against a late Edit reply
+        run: |
+          set -eu
+          DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [^(]+\(([0-9A-F-]{36})\)' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$DEVICE" -b
+          run_tests() {
+            local bundle=$1
+            shift
+            xcodebuild test -scheme CodyncKit-Package -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/CodyncKitBuild" -resultBundlePath "$bundle" "$@" -quiet
+          }
+          result() {
+            xcrun xcresulttool get test-results tests --path "$1" | jq -e --arg name "$2" --arg status "$3" '
+              any(.. | objects; ((.nodeIdentifier? // .name? // "") | contains($name)) and ((.result? // "") | ascii_downcase == $status))
+            '
+          }
+          source=Sources/CodyncUI/Store/BotStore+RecalledDraft.swift
+          saved="$RUNNER_TEMP/RecalledDraft.fixed.swift"
+          cp "$source" "$saved"
+          trap 'cp "$saved" "$source"' EXIT
+          python3 - "$source" <<'PY'
+          from pathlib import Path
+          import sys
+
+          source = Path(sys.argv[1])
+          contents = source.read_text()
+          guard = 'matchesDraftSnapshot(discard.snapshot, recalls: discard.recalls, key: key) else { return false }'
+          assert contents.count(guard) == 1
+          source.write_text(contents.replace(guard, 'threadEditProofs[key] == discard.snapshot.editProof else { return false }'))
+          PY
+          regression='CodyncUITests/staleDiscardConfirmationKeepsALateQueuedEditReply()'
+          red="$RUNNER_TEMP/StaleDiscardProofOnly.xcresult"
+          if run_tests "$red" "-only-testing:$regression"; then
+            exit 1
+          fi
+          result "$red" staleDiscardConfirmationKeepsALateQueuedEditReply failed
+          cp "$saved" "$source"
+          green="$RUNNER_TEMP/StaleDiscardFixed.xcresult"
+          run_tests "$green" "-only-testing:$regression" \
+            '-only-testing:CodyncUITests/discardingAnEmptyRepairedEditAfterTheThreadMovesSendsNormallyAfterReopen()' \
+            '-only-testing:CodyncUITests/reconnectChecksOnlyTheMessageAskedToBeRemoved(_:)'
+          xcrun xcresulttool get test-results summary --path "$green"
+          result "$green" staleDiscardConfirmationKeepsALateQueuedEditReply passed
+          result "$green" discardingAnEmptyRepairedEditAfterTheThreadMovesSendsNormallyAfterReopen passed
+          result "$green" reconnectChecksOnlyTheMessageAskedToBeRemoved passed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: ios-stale-discard-results
+          path: |
+            ${{ runner.temp }}/StaleDiscardProofOnly.xcresult
+            ${{ runner.temp }}/StaleDiscardFixed.xcresult
+          retention-days: 7
